@@ -28,6 +28,10 @@ class MacOsOptions extends AppleOptions {
   /// `kSecUseDataProtectionKeychain` (macOS only): **Shared**.
   /// Indicates whether the macOS data protection keychain is used.
   /// Not applicable on iOS.
+  ///
+  /// When false, [groupId] and [accessibility] have no effect, and writes with
+  /// [accessControlFlags] or [useSecureEnclave] fail, because the file-based
+  /// keychain does not support them.
   final bool usesDataProtectionKeychain;
 
   /// A predefined `MacosOptions` instance with default settings.
