@@ -3,6 +3,7 @@ package com.it_nomads.fluttersecurestorage.ciphers;
 import android.content.Context;
 import android.content.SharedPreferences;
 import android.os.Build;
+import android.util.Log;
 
 import com.it_nomads.fluttersecurestorage.FlutterSecureStorageConfig;
 import com.it_nomads.fluttersecurestorage.NamespacedConfigSource;
@@ -10,6 +11,7 @@ import com.it_nomads.fluttersecurestorage.NamespacedConfigSource;
 import javax.crypto.Cipher;
 
 public class StorageCipherFactory {
+    private static final String TAG = "StorageCipherFactory";
     private static final String ELEMENT_PREFERENCES_ALGORITHM_PREFIX = "FlutterSecureSAlgorithm";
     private static final String ELEMENT_PREFERENCES_ALGORITHM_KEY = ELEMENT_PREFERENCES_ALGORITHM_PREFIX + "Key";
     private static final String ELEMENT_PREFERENCES_ALGORITHM_STORAGE = ELEMENT_PREFERENCES_ALGORITHM_PREFIX + "Storage";
@@ -44,16 +46,6 @@ public class StorageCipherFactory {
         // Set current key algorithm with version check
         final KeyCipherAlgorithm currentKeyAlgorithmTmp = KeyCipherAlgorithm.fromString(keyCipherAlgorithm);
         currentKeyAlgorithm = (currentKeyAlgorithmTmp.minVersionCode <= Build.VERSION.SDK_INT) ? currentKeyAlgorithmTmp : DEFAULT_KEY_ALGORITHM;
-
-        if (savedKeyCipherAlgorithm == null || savedStorageCipherAlgorithm == null) {
-            // Don't write algorithm markers during migrateWithBackup
-            // (the migration flow writes them at step 7 after success).
-            if (!config.shouldMigrateWithBackup()) {
-                final SharedPreferences.Editor source = configSource.edit();
-                storeCurrentAlgorithms(source);
-                source.apply();
-            }
-        }
     }
 
     public boolean requiresReEncryption() {
@@ -113,17 +105,17 @@ public class StorageCipherFactory {
         return savedKeyAlgorithm.keyCipher.apply(context, config);
     }
 
-    /**
-     * The saved key algorithm resolved at construction time. Prefer this over re-reading
-     * readSavedKeyAlgorithm(configSource) afterwards, since the constructor may have already
-     * written the current markers there.
-     */
+    /** The key algorithm the data uses: the saved marker, or the default if there is none. */
     public KeyCipherAlgorithm getSavedKeyAlgorithm() {
         return savedKeyAlgorithm;
     }
 
     public KeyCipherAlgorithm getCurrentKeyAlgorithm() {
         return currentKeyAlgorithm;
+    }
+
+    public StorageCipherAlgorithm getCurrentStorageAlgorithm() {
+        return currentStorageAlgorithm;
     }
 
     /** Reads the saved key-cipher marker, or null if none was ever written. */
@@ -137,7 +129,58 @@ public class StorageCipherFactory {
     }
 
     public void storeCurrentAlgorithms(SharedPreferences.Editor editor) {
-        editor.putString(ELEMENT_PREFERENCES_ALGORITHM_KEY, currentKeyAlgorithm.name());
-        editor.putString(ELEMENT_PREFERENCES_ALGORITHM_STORAGE, currentStorageAlgorithm.name());
+        storeAlgorithms(editor, currentKeyAlgorithm.name(), currentStorageAlgorithm.name());
+    }
+
+    public static void storeAlgorithms(SharedPreferences.Editor editor, String keyAlgorithm, String storageAlgorithm) {
+        editor.putString(ELEMENT_PREFERENCES_ALGORITHM_KEY, keyAlgorithm);
+        editor.putString(ELEMENT_PREFERENCES_ALGORITHM_STORAGE, storageAlgorithm);
+    }
+
+    private static SharedPreferences keyPrefs(Context context, FlutterSecureStorageConfig config) {
+        return context.getSharedPreferences(config.getEffectiveKeyStoragePrefsName(), Context.MODE_PRIVATE);
+    }
+
+    private static String wrappedKeyPref(KeyCipherAlgorithm algorithm) {
+        return algorithm == KeyCipherAlgorithm.AES_GCM_NoPadding
+                ? StorageCipherImplementationAES23.APP_KEY_PREF
+                : StorageCipherImplementationGCM.WRAPPED_KEY_PREF;
+    }
+
+    /**
+     * Turns a failure to unwrap the RSA protected data key into a {@link KeyLostException} if the
+     * RSA key itself works. Then the data key was wrapped by another key and is lost, which is
+     * what restoring a backup on a new phone looks like. Otherwise the Keystore may just be busy.
+     */
+    public static Exception explainRsaFailure(Context context, FlutterSecureStorageConfig config, Exception failure) {
+        return KeyCipherImplementationRSAOAEP.works(context, config)
+                ? new KeyLostException("The stored data key belongs to another Keystore key", failure)
+                : failure;
+    }
+
+    /** The stored data key as it is on disk, still wrapped, or null. */
+    public static String readWrappedKey(Context context, FlutterSecureStorageConfig config, KeyCipherAlgorithm algorithm) {
+        return keyPrefs(context, config).getString(wrappedKeyPref(algorithm), null);
+    }
+
+    /**
+     * Deletes the data key and Keystore key of one algorithm. Keys of the other algorithm, which
+     * stores without a storageNamespace keep in the same file, are left alone.
+     */
+    public static void deleteKeyMaterial(Context context, FlutterSecureStorageConfig config,
+                                         KeyCipherAlgorithm algorithm) throws Exception {
+        if (!keyPrefs(context, config).edit().remove(wrappedKeyPref(algorithm)).commit()) {
+            throw new Exception("Failed to delete key material from disk");
+        }
+        try {
+            if (algorithm == KeyCipherAlgorithm.AES_GCM_NoPadding) {
+                new KeyCipherImplementationAES23(context, config).deleteKey();
+            } else {
+                KeyCipherImplementationRSAOAEP.deleteKey(context, config);
+            }
+        } catch (Exception e) {
+            // Without the data key it protects nothing, and it is replaced if it can't be used.
+            Log.w(TAG, "Could not delete the Keystore key", e);
+        }
     }
 }

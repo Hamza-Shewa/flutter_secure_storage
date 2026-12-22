@@ -102,7 +102,7 @@ public final class LegacyNamespaceKeyRecovery {
             target.edit()
                     .putString(StorageCipherImplementationGCM.WRAPPED_KEY_PREF,
                             Base64.encodeToString(rewrapped, Base64.DEFAULT))
-                    .apply();
+                    .commit();
 
             Log.i(TAG, "Moved wrapped key for namespace '" + name + "'");
             return true;
@@ -160,7 +160,7 @@ public final class LegacyNamespaceKeyRecovery {
     private static String sampleEncryptedValue(Context context, String dataPrefsName, String keyPrefix) {
         SharedPreferences dataPrefs = context.getSharedPreferences(dataPrefsName, Context.MODE_PRIVATE);
         for (Map.Entry<String, ?> entry : dataPrefs.getAll().entrySet()) {
-            if (entry.getValue() instanceof String && entry.getKey().contains(keyPrefix)) {
+            if (entry.getValue() instanceof String && entry.getKey().startsWith(keyPrefix + "_")) {
                 return (String) entry.getValue();
             }
         }

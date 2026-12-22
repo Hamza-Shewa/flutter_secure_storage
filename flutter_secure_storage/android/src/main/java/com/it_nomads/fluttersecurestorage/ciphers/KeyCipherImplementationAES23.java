@@ -1,66 +1,58 @@
 package com.it_nomads.fluttersecurestorage.ciphers;
 
-import static android.security.keystore.KeyProperties.AUTH_BIOMETRIC_STRONG;
-import static android.security.keystore.KeyProperties.AUTH_DEVICE_CREDENTIAL;
-
 import android.content.Context;
 import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
 import android.os.Build;
 import android.security.keystore.KeyGenParameterSpec;
+import android.security.keystore.KeyInfo;
+import android.security.keystore.KeyPermanentlyInvalidatedException;
 import android.security.keystore.KeyProperties;
 import android.util.Base64;
 import android.util.Log;
 
+import androidx.annotation.NonNull;
+import androidx.annotation.Nullable;
+
 import com.it_nomads.fluttersecurestorage.FlutterSecureStorageConfig;
 
 import java.security.InvalidAlgorithmParameterException;
-import java.security.InvalidKeyException;
 import java.security.Key;
 import java.security.KeyStore;
-import java.security.NoSuchAlgorithmException;
 
 import javax.crypto.Cipher;
 import javax.crypto.KeyGenerator;
-import javax.crypto.NoSuchPaddingException;
 import javax.crypto.SecretKey;
+import javax.crypto.SecretKeyFactory;
 import javax.crypto.spec.GCMParameterSpec;
 
-class KeyCipherImplementationAES23 implements KeyCipher {
+/**
+ * The Keystore key that wraps the app key of a biometric store.
+ *
+ * <p>Nothing here overwrites a key that still protects an app key. Changing how the key is
+ * unlocked creates a second key next to it ({@link #beginReplacement}) and only switches over
+ * once the app key is stored under the new one ({@link #commitReplacement}).
+ */
+public class KeyCipherImplementationAES23 implements KeyCipher {
 
     private static final String TAG = "AESCipher23";
     private static final String KEYSTORE_PROVIDER_ANDROID = "AndroidKeyStore";
-    private static final String SHARED_PREFERENCES_KEY = "KeyStoreIV1";
-    private static final int IV_SIZE = 16;
+    private static final String KEY_POLICY_PREF = "KeyStoreAuthPolicy1";
+    private static final String KEY_SLOT_PREF = "KeyStoreKeySlot1";
+    private static final String SECOND_SLOT = "#2";
     private static final int KEY_SIZE = 256;
-    protected final String keyAlias;
 
-    protected final Context context;
-    protected final FlutterSecureStorageConfig config;
+    // Build.VERSION_CODES.VANILLA_ICE_CREAM
+    private static final int ANDROID_15 = 35;
 
-    public KeyCipherImplementationAES23(Context context, FlutterSecureStorageConfig config) throws Exception {
+    private final String baseAlias;
+    private final Context context;
+    private final FlutterSecureStorageConfig config;
+
+    public KeyCipherImplementationAES23(Context context, FlutterSecureStorageConfig config) {
         this.context = context;
         this.config = config;
-        keyAlias = createKeyAlias(context);
-        ensureSymmetricKeyAtAlias();
-    }
-
-    /**
-     * A leftover key of the wrong type must never be used as-is, since Cipher.init would throw
-     * deep inside a confusing provider error. Treat that the same as "no key yet".
-     */
-    private void ensureSymmetricKeyAtAlias() throws Exception {
-        KeyStore ks = KeyStore.getInstance(KEYSTORE_PROVIDER_ANDROID);
-        ks.load(null);
-        Key existingKey = ks.getKey(keyAlias, null);
-        if (existingKey == null) {
-            generateSymmetricKey();
-        } else if (!(existingKey instanceof SecretKey)) {
-            Log.w(TAG, "Alias " + keyAlias + " holds a " + existingKey.getClass().getSimpleName()
-                    + ", not a SecretKey, replacing it with a fresh symmetric key");
-            ks.deleteEntry(keyAlias);
-            generateSymmetricKey();
-        }
+        baseAlias = context.getPackageName() + ".FlutterSecureStoragePluginKey" + config.getKeyAliasSuffix();
     }
 
     @Override
@@ -73,177 +65,245 @@ class KeyCipherImplementationAES23 implements KeyCipher {
         throw new UnsupportedOperationException("AES symmetric keys in AndroidKeyStore cannot unwrap other keys");
     }
 
-    protected String createKeyAlias(Context context) {
-        return context.getPackageName() + ".FlutterSecureStoragePluginKey" + config.getKeyAliasSuffix();
+    /** True if an app key is stored, which makes the Keystore key irreplaceable. */
+    public boolean hasAppKey() {
+        return StorageCipherImplementationAES23.hasApplicationKey(prefs());
     }
 
-    @Override
-    public void deleteKey() throws Exception {
-        KeyStore ks = KeyStore.getInstance(KEYSTORE_PROVIDER_ANDROID);
-        ks.load(null);
-        ks.deleteEntry(keyAlias);
-
-        SharedPreferences preferences = context.getSharedPreferences(config.getEffectiveKeyStoragePrefsName(), Context.MODE_PRIVATE);
-        preferences.edit().remove(SHARED_PREFERENCES_KEY).apply();
-    }
-
+    /**
+     * A cipher that unwraps the stored app key, or wraps a new one if there is none. It must be
+     * authenticated as {@link #policy} says before use.
+     */
     @Override
     public Cipher getCipher(Context context) throws Exception {
-        ensureSymmetricKeyAtAlias();
-        KeyStore ks = KeyStore.getInstance(KEYSTORE_PROVIDER_ANDROID);
-        ks.load(null);
-        Key key = ks.getKey(keyAlias, null);
-        return getEncryptionCipher(context, key);
+        return hasAppKey() ? unlockCipher() : createCipher(AuthPolicy.current(context, config));
     }
 
-    public Cipher getEncryptionCipher(Context context, Key key) throws NoSuchPaddingException, NoSuchAlgorithmException, InvalidAlgorithmParameterException, InvalidKeyException {
-        Cipher cipher = Cipher.getInstance("AES/GCM/NoPadding");
-        SharedPreferences preferences = context.getSharedPreferences(config.getEffectiveKeyStoragePrefsName(), Context.MODE_PRIVATE);
-        String ivBase64 = preferences.getString(SHARED_PREFERENCES_KEY, null);
-
-        if (ivBase64 != null && StorageCipherImplementationAES23.hasApplicationKey(preferences)) {
-            byte[] iv = Base64.decode(ivBase64, Base64.DEFAULT);
-            GCMParameterSpec spec = new GCMParameterSpec(IV_SIZE * Byte.SIZE, iv);
-            cipher.init(Cipher.DECRYPT_MODE, key, spec);
-        } else {
-            // IV missing, or IV exists but app key doesn't (stale from a failed/cancelled auth).
-            // Start fresh with a new ENCRYPT cipher.
-            cipher.init(Cipher.ENCRYPT_MODE, key);
-
-            byte[] iv = cipher.getIV();
-            SharedPreferences.Editor editor = preferences.edit();
-            editor.putString(SHARED_PREFERENCES_KEY, Base64.encodeToString(iv, Base64.DEFAULT));
-            editor.apply();
+    /** How the active key is unlocked, or null if that can't be determined. */
+    @Nullable
+    public AuthPolicy policy() {
+        String recorded = prefs().getString(KEY_POLICY_PREF, null);
+        if (recorded != null) {
+            try {
+                return AuthPolicy.valueOf(recorded);
+            } catch (IllegalArgumentException e) {
+                Log.w(TAG, "Unknown recorded key policy '" + recorded + "', asking the Keystore");
+            }
         }
+        try {
+            Key key = loadKey(activeAlias());
+            return key instanceof SecretKey ? readPolicy((SecretKey) key) : null;
+        } catch (Exception e) {
+            Log.w(TAG, "Could not read how the biometric key is unlocked", e);
+            return null;
+        }
+    }
 
+    // Keys created before the policy was recorded.
+    private static AuthPolicy readPolicy(SecretKey key) throws Exception {
+        SecretKeyFactory factory = SecretKeyFactory.getInstance(key.getAlgorithm(), KEYSTORE_PROVIDER_ANDROID);
+        KeyInfo info = (KeyInfo) factory.getKeySpec(key, KeyInfo.class);
+        if (!info.isUserAuthenticationRequired()) {
+            return AuthPolicy.NONE;
+        }
+        boolean credential = Build.VERSION.SDK_INT >= Build.VERSION_CODES.R
+                && (info.getUserAuthenticationType() & KeyProperties.AUTH_DEVICE_CREDENTIAL) != 0;
+        return credential ? AuthPolicy.BIOMETRIC_OR_CREDENTIAL : AuthPolicy.BIOMETRIC;
+    }
+
+    /** A cipher that unwraps the stored app key. */
+    @NonNull
+    Cipher unlockCipher() throws Exception {
+        Key key = loadKey(activeAlias());
+        if (!(key instanceof SecretKey)) {
+            throw new KeyLostException("The Keystore key that protects the stored data no longer exists");
+        }
+        String iv = prefs().getString(StorageCipherImplementationAES23.APP_KEY_IV_PREF, null);
+        if (iv == null) {
+            throw new KeyLostException("The IV of the stored app key is missing");
+        }
+        Cipher cipher = Cipher.getInstance("AES/GCM/NoPadding");
+        cipher.init(Cipher.DECRYPT_MODE, key, new GCMParameterSpec(128, Base64.decode(iv, Base64.DEFAULT)));
         return cipher;
     }
 
-    /**
-     * Checks if StrongBox is available on the device.
-     * StrongBox is a hardware security module that provides additional protection for cryptographic keys.
-     */
-    protected boolean isStrongBoxAvailable() {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.P) {
-            return false;
+    /** A cipher that wraps a first app key, with a Keystore key that follows {@code policy}. */
+    @NonNull
+    public Cipher createCipher(AuthPolicy policy) throws Exception {
+        String alias = activeAlias();
+        Key existing = loadKey(alias);
+        if (existing instanceof SecretKey && policy() == policy) {
+            try {
+                return encryptCipher(existing);
+            } catch (KeyPermanentlyInvalidatedException e) {
+                Log.i(TAG, "Replacing an invalidated key that protects nothing yet");
+            }
         }
-        return context.getPackageManager().hasSystemFeature(PackageManager.FEATURE_STRONGBOX_KEYSTORE);
+        // Until the new key exists, the Keystore is the only truth about how it is unlocked.
+        commit(prefs().edit().remove(KEY_POLICY_PREF));
+        AuthPolicy applied = policy;
+        try {
+            generateKey(alias, policy);
+        } catch (BiometricUnavailableException e) {
+            if (config.getEnforceBiometrics()) {
+                throw e;
+            }
+            Log.w(TAG, "The Keystore refuses a biometric key on this device; continuing without "
+                    + "authentication (enforceBiometrics=false)", e);
+            applied = AuthPolicy.NONE;
+            generateKey(alias, applied);
+        }
+        commit(prefs().edit().putString(KEY_POLICY_PREF, applied.name()));
+        return encryptCipher(loadKey(alias));
     }
 
     /**
-     * Checks if device has PIN/biometric security enabled.
-     * This is used to determine if we should require user authentication for the key.
+     * Creates a second key that follows {@code policy}. The active key and app key stay as they
+     * are until {@link #commitReplacement}.
      */
-    protected boolean isDeviceSecure() {
-        android.app.KeyguardManager keyguardManager =
-            (android.app.KeyguardManager) context.getSystemService(Context.KEYGUARD_SERVICE);
-        return keyguardManager != null && keyguardManager.isDeviceSecure();
+    @NonNull
+    public Cipher beginReplacement(AuthPolicy policy) throws Exception {
+        String alias = inactiveAlias();
+        generateKey(alias, policy);
+        return encryptCipher(loadKey(alias));
     }
 
-    public void generateSymmetricKey() throws Exception {
-        KeyGenerator keyGenerator = KeyGenerator.getInstance(
-                KeyProperties.KEY_ALGORITHM_AES, KEYSTORE_PROVIDER_ANDROID);
-
-        // Check if device has security (PIN/biometric) configured
-        boolean deviceHasSecurity = isDeviceSecure();
-        boolean enforceBiometrics = config.getEnforceBiometrics();
-
-        // ENFORCEMENT MODE: Fail if enforcement enabled but no device security
-        if (enforceBiometrics && !deviceHasSecurity) {
-            throw new Exception("BIOMETRIC_UNAVAILABLE: Biometric enforcement enabled but device has no PIN, pattern, password, or biometric enrolled. Cannot generate secure key.");
+    /** Stores {@code appKey} under the key from {@link #beginReplacement} and switches to it. */
+    public void commitReplacement(Cipher authenticatedCipher, byte[] appKey, AuthPolicy policy) throws Exception {
+        String replaced = activeAlias();
+        String slot = replaced.equals(baseAlias) ? SECOND_SLOT : "";
+        SharedPreferences.Editor editor = prefs().edit();
+        StorageCipherImplementationAES23.putWrappedAppKey(editor, authenticatedCipher, appKey);
+        commit(editor.putString(KEY_SLOT_PREF, slot).putString(KEY_POLICY_PREF, policy.name()));
+        try {
+            keyStore().deleteEntry(replaced);
+        } catch (Exception e) {
+            Log.w(TAG, "Could not delete the replaced key", e);
         }
+    }
 
-        // GRACEFUL DEGRADATION MODE: Log warning if no device security
-        if (!deviceHasSecurity) {
-            Log.w(TAG, "Device has no PIN/biometric security. Generating key without user authentication requirement (enforceBiometrics=false).");
+    /** Deletes the Keystore key and the app key it protects. */
+    @Override
+    public void deleteKey() throws Exception {
+        commit(prefs().edit()
+                .remove(StorageCipherImplementationAES23.APP_KEY_PREF)
+                .remove(StorageCipherImplementationAES23.APP_KEY_IV_PREF)
+                .remove(KEY_POLICY_PREF)
+                .remove(KEY_SLOT_PREF));
+        KeyStore keyStore = keyStore();
+        keyStore.deleteEntry(baseAlias);
+        keyStore.deleteEntry(baseAlias + SECOND_SLOT);
+    }
+
+    private String activeAlias() {
+        return baseAlias + prefs().getString(KEY_SLOT_PREF, "");
+    }
+
+    private String inactiveAlias() {
+        return activeAlias().equals(baseAlias) ? baseAlias + SECOND_SLOT : baseAlias;
+    }
+
+    private SharedPreferences prefs() {
+        return context.getSharedPreferences(config.getEffectiveKeyStoragePrefsName(), Context.MODE_PRIVATE);
+    }
+
+    private static void commit(SharedPreferences.Editor editor) throws Exception {
+        if (!editor.commit()) {
+            throw new Exception("Failed to save key material to disk");
         }
+    }
 
+    private static KeyStore keyStore() throws Exception {
+        KeyStore keyStore = KeyStore.getInstance(KEYSTORE_PROVIDER_ANDROID);
+        keyStore.load(null);
+        return keyStore;
+    }
+
+    @Nullable
+    private static Key loadKey(String alias) throws Exception {
+        return keyStore().getKey(alias, null);
+    }
+
+    private static Cipher encryptCipher(Key key) throws Exception {
+        Cipher cipher = Cipher.getInstance("AES/GCM/NoPadding");
+        cipher.init(Cipher.ENCRYPT_MODE, key);
+        return cipher;
+    }
+
+    private void generateKey(String alias, AuthPolicy policy) throws Exception {
+        if (policy == AuthPolicy.NONE) {
+            Log.w(TAG, "Creating a key without user authentication (enforceBiometrics=false).");
+        }
+        keyStore().deleteEntry(alias);
+        if (isStrongBoxAvailable()) {
+            try {
+                generateKey(alias, policy, true);
+                return;
+            } catch (BiometricUnavailableException e) {
+                throw e;
+            } catch (Exception e) {
+                Log.w(TAG, "Key generation failed with StrongBox. Retrying without StrongBox.", e);
+            }
+        }
+        generateKey(alias, policy, false);
+    }
+
+    private void generateKey(String alias, AuthPolicy policy, boolean strongBox) throws Exception {
+        KeyGenerator keyGenerator = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, KEYSTORE_PROVIDER_ANDROID);
+        try {
+            keyGenerator.init(keySpec(alias, policy, strongBox));
+            keyGenerator.generateKey();
+        } catch (InvalidAlgorithmParameterException | IllegalStateException e) {
+            if (policy.needsPrompt() && hasIllegalState(e)) {
+                // "At least one biometric must be enrolled to create keys requiring user
+                // authentication for every use": the enrolled biometric is too weak for keys.
+                throw new BiometricUnavailableException("The Keystore refused the key: " + e.getMessage());
+            }
+            throw e;
+        }
+    }
+
+    private static boolean hasIllegalState(Throwable e) {
+        return e instanceof IllegalStateException || e.getCause() instanceof IllegalStateException;
+    }
+
+    private static KeyGenParameterSpec keySpec(String alias, AuthPolicy policy, boolean strongBox) {
         KeyGenParameterSpec.Builder builder = new KeyGenParameterSpec.Builder(
-                keyAlias,
-                KeyProperties.PURPOSE_ENCRYPT | KeyProperties.PURPOSE_DECRYPT)
+                alias, KeyProperties.PURPOSE_ENCRYPT | KeyProperties.PURPOSE_DECRYPT)
                 .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
                 .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
-                .setKeySize(KEY_SIZE);
+                .setKeySize(KEY_SIZE)
+                .setUserAuthenticationRequired(policy.needsPrompt());
 
-        // Set authentication requirement based on device security
-        if (deviceHasSecurity) {
-            builder.setUserAuthenticationRequired(true);
-
+        if (policy.needsPrompt()) {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                int authTypes = config.isStrongBiometricOnly()
-                        ? AUTH_BIOMETRIC_STRONG
-                        : AUTH_DEVICE_CREDENTIAL | AUTH_BIOMETRIC_STRONG;
-                builder.setUserAuthenticationParameters(0, authTypes);
+                builder.setUserAuthenticationParameters(0, policy.acceptsCredential()
+                        ? KeyProperties.AUTH_DEVICE_CREDENTIAL | KeyProperties.AUTH_BIOMETRIC_STRONG
+                        : KeyProperties.AUTH_BIOMETRIC_STRONG);
             } else {
                 configureLegacyAuth(builder);
             }
-
             builder.setInvalidatedByBiometricEnrollment(true);
-        } else {
-            // Explicitly set to false for clarity (default behavior)
-            builder.setUserAuthenticationRequired(false);
-        }
-
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-            builder.setUnlockedDeviceRequired(true);
-
-            // Only enable StrongBox if it's available
-            if (isStrongBoxAvailable()) {
-                builder.setIsStrongBoxBacked(true);
-                Log.d(TAG, "StrongBox is available and enabled for biometric key");
-            } else {
-                Log.w(TAG, "StrongBox requested but not available on this device. Using standard TEE.");
+            // Android 12 to 14 have bugs that lock such keys out, for example after unlocking
+            // with a weak biometric. Google advises against it before Android 15.
+            if (Build.VERSION.SDK_INT >= ANDROID_15) {
+                builder.setUnlockedDeviceRequired(true);
             }
         }
-
-        try {
-            keyGenerator.init(builder.build());
-            keyGenerator.generateKey();
-        } catch (Exception e) {
-            // If key generation fails with StrongBox, retry without it
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P && isStrongBoxAvailable()) {
-                Log.w(TAG, " Key generation failed with StrongBox. Retrying without StrongBox.", e);
-
-                builder = new KeyGenParameterSpec.Builder(
-                        keyAlias,
-                        KeyProperties.PURPOSE_ENCRYPT | KeyProperties.PURPOSE_DECRYPT)
-                        .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
-                        .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
-                        .setKeySize(KEY_SIZE)
-                        .setUnlockedDeviceRequired(true);
-
-                // Only require user authentication if device has security configured
-                if (deviceHasSecurity) {
-                    builder.setUserAuthenticationRequired(true);
-
-                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                        int authTypes = config.isStrongBiometricOnly()
-                                ? AUTH_BIOMETRIC_STRONG
-                                : AUTH_DEVICE_CREDENTIAL | AUTH_BIOMETRIC_STRONG;
-                        builder.setUserAuthenticationParameters(0, authTypes);
-                    } else {
-                        configureLegacyAuth(builder);
-                    }
-
-                    builder.setInvalidatedByBiometricEnrollment(true);
-                }
-
-                keyGenerator.init(builder.build());
-                keyGenerator.generateKey();
-                Log.d(TAG, "Key generation succeeded without StrongBox");
-            } else {
-                throw e;
-            }
+        if (strongBox && Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            builder.setIsStrongBoxBacked(true);
         }
+        return builder.build();
     }
 
-    /**
-     * Separate function due to build procedure still marking this as deprecated.
-     */
+    /** Separate function due to build procedure still marking this as deprecated. */
     @SuppressWarnings({"deprecation", "RedundantSuppression"})
-    private void configureLegacyAuth(KeyGenParameterSpec.Builder builder) {
+    private static void configureLegacyAuth(KeyGenParameterSpec.Builder builder) {
         builder.setUserAuthenticationValidityDurationSeconds(-1);
     }
 
-
+    private boolean isStrongBoxAvailable() {
+        return Build.VERSION.SDK_INT >= Build.VERSION_CODES.P
+                && context.getPackageManager().hasSystemFeature(PackageManager.FEATURE_STRONGBOX_KEYSTORE);
+    }
 }
