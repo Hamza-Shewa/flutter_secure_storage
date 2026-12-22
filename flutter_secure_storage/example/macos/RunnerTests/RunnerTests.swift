@@ -1,8 +1,11 @@
 import Cocoa
+import CryptoKit
 import FlutterMacOS
+import LocalAuthentication
+import Security
 import XCTest
 
-import flutter_secure_storage_darwin
+@testable import flutter_secure_storage_darwin
 
 // Tests for FlutterSecureStorageDarwinPlugin's event-channel behaviour around
 // protected-data availability.  The applicationProtectedDataDidBecomeAvailable
@@ -103,5 +106,782 @@ class RunnerTests: XCTestCase {
 
         XCTAssertNil(received,
             "No events should be emitted after the stream listener has been cancelled")
+    }
+}
+
+// MARK: - Keychain behaviour
+
+/// An in-memory keychain that behaves like the data protection keychain where it matters here:
+/// - account, service, access group and synchronizable state make an item unique, not its protection;
+/// - accessibility and access control only filter searches, they don't identify an item;
+/// - adding an existing item gives `errSecDuplicateItem`;
+/// - a query without access group matches every group, and an item added without one gets the default.
+private final class FakeKeychain: KeychainClient {
+    struct Item {
+        var account: String
+        var service: String
+        var group: String
+        var synchronizable: Bool
+        var accessible: String?
+        var accessControl: SecAccessControl?
+        var label: String?
+        var isInvisible: Bool?
+        var data: Data
+
+        init(_ account: String, _ data: Data, group: String = FakeKeychain.defaultGroup, synchronizable: Bool = false,
+             accessible: CFString? = kSecAttrAccessibleWhenUnlocked, accessControl: SecAccessControl? = nil) {
+            self.account = account
+            self.service = FakeKeychain.service
+            self.group = group
+            self.synchronizable = synchronizable
+            self.accessible = accessControl == nil ? accessible.map { $0 as String } : nil
+            self.accessControl = accessControl
+            self.data = data
+        }
+    }
+
+    struct Key {
+        var tag: Data
+        var group: String
+        var key: SecKey
+    }
+
+    static let service = "service"
+    static let defaultGroup = "TEAM.app"
+
+    var items: [Item] = []
+    var keys: [Key] = []
+    var isSecureEnclaveAvailable = true
+    var isSimulator = false
+    var createKeyError: OSSecError?
+
+    /// Return a status to make a matching call fail before it changes anything.
+    var failCopy: ([CFString: Any]) -> OSStatus? = { _ in nil }
+    var failAdd: ([CFString: Any]) -> OSStatus? = { _ in nil }
+    var failUpdate: ([CFString: Any]) -> OSStatus? = { _ in nil }
+    var beforeAdd: () -> Void = {}
+
+    func item(_ account: String, group: String = FakeKeychain.defaultGroup, synchronizable: Bool = false) -> Item? {
+        return items.first { $0.account == account && $0.group == group && $0.synchronizable == synchronizable }
+    }
+
+    func text(_ account: String, group: String = FakeKeychain.defaultGroup, synchronizable: Bool = false) -> String? {
+        return item(account, group: group, synchronizable: synchronizable).flatMap { String(data: $0.data, encoding: .utf8) }
+    }
+
+    // MARK: KeychainClient
+
+    func copyMatching(_ query: [CFString: Any]) -> (status: OSStatus, result: AnyObject?) {
+        if let status = failCopy(query) { return (status, nil) }
+        if isKeyQuery(query) {
+            guard let match = keys.first(where: { matches($0, query) }) else { return (errSecItemNotFound, nil) }
+            return (errSecSuccess, match.key)
+        }
+
+        let found = items.filter { matches($0, query) }
+        guard let first = found.first else { return (errSecItemNotFound, nil) }
+        let wantsData = query[kSecReturnData] as? Bool == true
+        let wantsAttributes = query[kSecReturnAttributes] as? Bool == true
+        if let limit = query[kSecMatchLimit] as? String, limit == kSecMatchLimitAll as String {
+            return (errSecSuccess, found.map { attributes(of: $0) } as AnyObject)
+        }
+        if wantsAttributes { return (errSecSuccess, attributes(of: first) as AnyObject) }
+        return (errSecSuccess, wantsData ? first.data as AnyObject : nil)
+    }
+
+    func add(_ attributes: [CFString: Any]) -> OSStatus {
+        if let status = failAdd(attributes) { return status }
+        beforeAdd()
+        guard let account = attributes[kSecAttrAccount] as? String,
+              let data = attributes[kSecValueData] as? Data else { return errSecParam }
+        var item = Item(
+            account,
+            data,
+            group: attributes[kSecAttrAccessGroup] as? String ?? FakeKeychain.defaultGroup,
+            synchronizable: attributes[kSecAttrSynchronizable] as? Bool ?? false
+        )
+        item.service = attributes[kSecAttrService] as? String ?? ""
+        if attributes[kSecAttrAccessControl] != nil, item.synchronizable { return errSecParam }
+        apply(attributes, to: &item)
+        guard !items.contains(where: {
+            $0.account == item.account && $0.service == item.service
+                && $0.group == item.group && $0.synchronizable == item.synchronizable
+        }) else { return errSecDuplicateItem }
+        items.append(item)
+        return errSecSuccess
+    }
+
+    func update(_ query: [CFString: Any], _ attributes: [CFString: Any]) -> OSStatus {
+        // securityd rejects update queries that ask for a result.
+        let resultKeys: [CFString] = [kSecReturnData, kSecReturnAttributes, kSecReturnRef, kSecReturnPersistentRef, kSecMatchLimit]
+        if resultKeys.contains(where: { query[$0] != nil }) { return errSecParam }
+        let indices = items.indices.filter { matches(items[$0], query) }
+        if indices.isEmpty { return errSecItemNotFound }
+        if let status = failUpdate(query) { return status }
+        for index in indices { apply(attributes, to: &items[index]) }
+        return errSecSuccess
+    }
+
+    func delete(_ query: [CFString: Any]) -> OSStatus {
+        if isKeyQuery(query) {
+            let count = keys.count
+            keys.removeAll { matches($0, query) }
+            return keys.count == count ? errSecItemNotFound : errSecSuccess
+        }
+        let count = items.count
+        items.removeAll { matches($0, query) }
+        return items.count == count ? errSecItemNotFound : errSecSuccess
+    }
+
+    func createKey(_ attributes: [CFString: Any]) throws -> SecKey {
+        if let error = createKeyError { throw error }
+        let privateAttributes = attributes[kSecPrivateKeyAttrs] as? [CFString: Any] ?? [:]
+        guard let tag = privateAttributes[kSecAttrApplicationTag] as? Data else {
+            throw OSSecError(status: errSecParam, message: "missing tag")
+        }
+        let key = try FakeKeychain.softwareKey()
+        keys.append(Key(tag: tag, group: privateAttributes[kSecAttrAccessGroup] as? String ?? FakeKeychain.defaultGroup, key: key))
+        return key
+    }
+
+    /// A P-256 key in memory, which supports the same ECIES algorithm as an enclave key.
+    static func softwareKey() throws -> SecKey {
+        let attributes: [CFString: Any] = [kSecAttrKeyType: kSecAttrKeyTypeECSECPrimeRandom, kSecAttrKeySizeInBits: 256]
+        var error: Unmanaged<CFError>?
+        guard let key = SecKeyCreateRandomKey(attributes as CFDictionary, &error) else {
+            throw OSSecError(status: errSecParam, message: error?.takeRetainedValue().localizedDescription)
+        }
+        return key
+    }
+
+    // MARK: Matching
+
+    private func isKeyQuery(_ query: [CFString: Any]) -> Bool {
+        return query[kSecClass] as? String == kSecClassKey as String
+    }
+
+    private func matches(_ key: Key, _ query: [CFString: Any]) -> Bool {
+        if let tag = query[kSecAttrApplicationTag] as? Data, tag != key.tag { return false }
+        if let group = query[kSecAttrAccessGroup] as? String, group != key.group { return false }
+        return true
+    }
+
+    private func matches(_ item: Item, _ query: [CFString: Any]) -> Bool {
+        if let account = query[kSecAttrAccount] as? String, account != item.account { return false }
+        if let service = query[kSecAttrService] as? String, service != item.service { return false }
+        if let group = query[kSecAttrAccessGroup] as? String, group != item.group { return false }
+        if (query[kSecAttrSynchronizable] as? Bool ?? false) != item.synchronizable { return false }
+        if let label = query[kSecAttrLabel] as? String, label != item.label { return false }
+        if let isInvisible = query[kSecAttrIsInvisible] as? Bool, isInvisible != item.isInvisible { return false }
+        if let accessible = query[kSecAttrAccessible] as? String, accessible != item.accessible { return false }
+        if let wanted = query[kSecAttrAccessControl] {
+            guard let accessControl = item.accessControl, CFEqual(wanted as! SecAccessControl, accessControl) else { return false }
+        }
+        return true
+    }
+
+    private func apply(_ attributes: [CFString: Any], to item: inout Item) {
+        if let data = attributes[kSecValueData] as? Data { item.data = data }
+        if let label = attributes[kSecAttrLabel] as? String { item.label = label }
+        if let isInvisible = attributes[kSecAttrIsInvisible] as? Bool { item.isInvisible = isInvisible }
+        if let accessible = attributes[kSecAttrAccessible] as? String {
+            item.accessible = accessible
+            item.accessControl = nil
+        }
+        if let accessControl = attributes[kSecAttrAccessControl] {
+            item.accessControl = (accessControl as! SecAccessControl)
+            item.accessible = nil
+        }
+    }
+
+    private func attributes(of item: Item) -> [CFString: Any] {
+        return [kSecAttrAccount: item.account, kSecAttrAccessGroup: item.group, kSecValueData: item.data]
+    }
+}
+
+class KeychainStorageTests: XCTestCase {
+    private var keychain: FakeKeychain!
+    private var storage: FlutterSecureStorage!
+
+    override func setUp() {
+        super.setUp()
+        keychain = FakeKeychain()
+        storage = FlutterSecureStorage(keychain: keychain)
+    }
+
+    private func params(
+        _ key: String? = "key",
+        flags: String? = nil,
+        enclave: Bool = false,
+        accessibility: String? = "unlocked",
+        synchronizable: Bool = false,
+        group: String? = nil,
+        dataProtection: Bool = true,
+        label: String? = nil
+    ) -> KeychainQueryParameters {
+        return KeychainQueryParameters(
+            key: key,
+            accessGroup: group,
+            service: FakeKeychain.service,
+            isSynchronizable: synchronizable,
+            accessibilityLevel: accessibility,
+            usesDataProtectionKeychain: dataProtection,
+            itemLabel: label,
+            accessControlFlags: flags,
+            useSecureEnclave: enclave
+        )
+    }
+
+    private func accessControl(_ flags: SecAccessControlCreateFlags, protection: CFString = kSecAttrAccessibleWhenUnlocked) -> SecAccessControl {
+        return SecAccessControlCreateWithFlags(nil, protection, flags, nil)!
+    }
+
+    private func assertStored(
+        _ params: KeychainQueryParameters, _ value: String, file: StaticString = #filePath, line: UInt = #line
+    ) {
+        let response = storage.write(params: params, value: value)
+        XCTAssertEqual(response.status, errSecSuccess, response.message ?? "", file: file, line: line)
+    }
+
+    private func assertReads(
+        _ params: KeychainQueryParameters, _ value: String?, file: StaticString = #filePath, line: UInt = #line
+    ) {
+        let response = storage.read(params: params)
+        XCTAssertEqual(response.status, errSecSuccess, response.message ?? "", file: file, line: line)
+        XCTAssertEqual(response.value as? String, value, file: file, line: line)
+    }
+
+    private func assertProtected(
+        _ item: FakeKeychain.Item?, by flags: SecAccessControlCreateFlags, file: StaticString = #filePath, line: UInt = #line
+    ) {
+        guard let stored = item?.accessControl else {
+            return XCTFail("The item has no access control", file: file, line: line)
+        }
+        XCTAssertTrue(CFEqual(stored, accessControl(flags)), "Unexpected access control: \(stored)", file: file, line: line)
+    }
+
+    // MARK: Never store with less protection than requested
+
+    func testUnknownFlagFailsAndStoresNothing() {
+        let response = storage.write(params: params(flags: "[biometryAny, faceOnly]"), value: "secret")
+
+        XCTAssertEqual(response.status, errSecParam)
+        XCTAssertEqual(response.message, "Unknown access control flag 'faceOnly'.")
+        XCTAssertTrue(keychain.items.isEmpty)
+    }
+
+    func testUnknownAccessibilityFailsAndStoresNothing() {
+        let response = storage.write(params: params(accessibility: "always"), value: "secret")
+
+        XCTAssertEqual(response.status, errSecParam)
+        XCTAssertTrue(keychain.items.isEmpty)
+    }
+
+    func testFlagsWithoutAccessibilityAreStillApplied() {
+        assertStored(params(flags: "[userPresence]", accessibility: nil), "secret")
+
+        assertProtected(keychain.item("key"), by: .userPresence)
+    }
+
+    func testEmptyFlagListStoresAPlainItem() {
+        assertStored(params(flags: "[]"), "secret")
+
+        XCTAssertNil(keychain.item("key")?.accessControl)
+        XCTAssertEqual(keychain.item("key")?.accessible, kSecAttrAccessibleWhenUnlocked as String)
+    }
+
+    func testWatchFlagIsApplied() {
+        assertStored(params(flags: "[biometryAny, or, watch]"), "secret")
+
+        assertProtected(keychain.item("key"), by: [.biometryAny, .or, .watch])
+    }
+
+    func testFlagsWithSynchronizableFailAndStoreNothing() {
+        let response = storage.write(params: params(flags: "[userPresence]", synchronizable: true), value: "secret")
+
+        XCTAssertEqual(response.status, errSecParam)
+        XCTAssertTrue(response.message?.contains("synchronizable") ?? false)
+        XCTAssertTrue(keychain.items.isEmpty)
+    }
+
+    func testFlagsWithoutDataProtectionKeychainFailAndStoreNothing() {
+        for enclave in [false, true] {
+            let response = storage.write(
+                params: params(flags: enclave ? nil : "[userPresence]", enclave: enclave, dataProtection: false),
+                value: "secret"
+            )
+            XCTAssertEqual(response.status, errSecParam)
+            XCTAssertTrue(response.message?.contains("usesDataProtectionKeychain") ?? false)
+        }
+        XCTAssertTrue(keychain.items.isEmpty)
+    }
+
+    func testEnclaveIgnoresSynchronizable() {
+        assertStored(params(enclave: true, synchronizable: true), "secret")
+
+        XCTAssertEqual(keychain.items.map { $0.synchronizable }, [false])
+        assertReads(params(enclave: true, synchronizable: true), "secret")
+    }
+
+    // MARK: Never lose an item on a failed write
+
+    func testFailedUpdateKeepsTheOldItem() {
+        keychain.items = [.init("key", Data("old".utf8))]
+        keychain.failUpdate = { _ in errSecInteractionNotAllowed }
+
+        let response = storage.write(params: params(), value: "new")
+
+        XCTAssertEqual(response.status, errSecInteractionNotAllowed)
+        XCTAssertEqual(keychain.text("key"), "old")
+        XCTAssertEqual(keychain.items.count, 1)
+    }
+
+    func testFailedAddIsReported() {
+        keychain.failAdd = { _ in errSecNotAvailable }
+
+        XCTAssertEqual(storage.write(params: params(), value: "new").status, errSecNotAvailable)
+    }
+
+    func testItemThatAppearsDuringTheWriteIsUpdated() {
+        keychain.beforeAdd = { [unowned keychain = keychain!] in
+            keychain.items = [.init("key", Data("other process".utf8), accessible: kSecAttrAccessibleAfterFirstUnlock)]
+        }
+
+        assertStored(params(flags: "[userPresence]"), "new")
+
+        XCTAssertEqual(keychain.items.count, 1)
+        XCTAssertEqual(keychain.text("key"), "new")
+        assertProtected(keychain.item("key"), by: .userPresence)
+    }
+
+    func testNewlyRequestedFlagsReachAnUnprotectedItem() {
+        for accessible in [kSecAttrAccessibleWhenUnlocked, kSecAttrAccessibleAfterFirstUnlock] {
+            keychain.items = [.init("key", Data("old".utf8), accessible: accessible)]
+
+            assertReads(params(flags: "[userPresence]"), "old")
+            assertStored(params(flags: "[userPresence]"), "new")
+
+            XCTAssertEqual(keychain.items.count, 1)
+            XCTAssertEqual(keychain.text("key"), "new")
+            assertProtected(keychain.item("key"), by: .userPresence)
+        }
+    }
+
+    func testChangedFlagsReplaceTheOldFlags() {
+        assertStored(params(flags: "[userPresence]"), "old")
+        assertStored(params(flags: "[biometryCurrentSet]"), "new")
+
+        XCTAssertEqual(keychain.items.count, 1)
+        assertProtected(keychain.item("key"), by: .biometryCurrentSet)
+    }
+
+    func testWriteWithoutSyncKeepsTheICloudCopy() {
+        keychain.items = [.init("key", Data("cloud".utf8), synchronizable: true)]
+
+        assertStored(params(synchronizable: false), "local")
+
+        XCTAssertEqual(keychain.text("key", synchronizable: true), "cloud")
+        XCTAssertEqual(keychain.text("key", synchronizable: false), "local")
+        assertReads(params(synchronizable: false), "local")
+        assertReads(params(synchronizable: true), "cloud")
+    }
+
+    func testDeleteRemovesBothSynchronizableStates() {
+        keychain.items = [.init("key", Data("a".utf8), synchronizable: true), .init("key", Data("b".utf8)), .init("other", Data("c".utf8))]
+
+        XCTAssertEqual(storage.delete(params: params()).status, errSecSuccess)
+
+        XCTAssertEqual(keychain.items.map { $0.account }, ["other"])
+    }
+
+    // MARK: Items stored by older versions or with other options
+
+    func testItemInLegacyEnvelopeIsReadAndOverwritten() throws {
+        // Versions before 0.3.0 always used SecAccessControl, even without flags (#1158).
+        keychain.items = [.init("key", Data("old".utf8), accessControl: accessControl([]))]
+
+        assertReads(params(), "old")
+        XCTAssertTrue(try storage.containsKey(params: params()).get())
+        XCTAssertEqual(storage.readAll(params: params(nil)).value as? [String: String], ["key": "old"])
+
+        assertStored(params(), "new")
+        XCTAssertEqual(keychain.items.count, 1)
+        assertReads(params(), "new")
+    }
+
+    func testItemWithOtherAccessibilityIsReadAndMigrated() throws {
+        // #1269
+        keychain.items = [.init("key", Data("old".utf8), accessible: kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly)]
+
+        assertReads(params(), "old")
+        XCTAssertTrue(try storage.containsKey(params: params()).get())
+        XCTAssertEqual(storage.readAll(params: params(nil)).value as? [String: String], ["key": "old"])
+
+        assertStored(params(), "new")
+        XCTAssertEqual(keychain.items.count, 1)
+        XCTAssertEqual(keychain.item("key")?.accessible, kSecAttrAccessibleWhenUnlocked as String)
+        assertReads(params(), "new")
+    }
+
+    func testChangingTheLabelKeepsItemsVisible() throws {
+        assertStored(params(label: "First"), "value")
+
+        assertReads(params(label: "Second"), "value")
+        XCTAssertTrue(try storage.containsKey(params: params(label: "Second")).get())
+        XCTAssertEqual(storage.readAll(params: params(nil, label: "Second")).value as? [String: String], ["key": "value"])
+
+        assertStored(params(label: "Second"), "new")
+        XCTAssertEqual(keychain.items.map { $0.label }, ["Second"])
+        XCTAssertEqual(storage.delete(params: params(label: "Third")).status, errSecSuccess)
+        XCTAssertTrue(keychain.items.isEmpty)
+    }
+
+    func testPersistentReferenceOptionIsIgnored() {
+        var options = params()
+        options.shouldReturnPersistentReference = true
+
+        assertStored(options, "value")
+        assertReads(options, "value")
+        options.key = nil
+        XCTAssertEqual(storage.readAll(params: options).value as? [String: String], ["key": "value"])
+    }
+
+    func testAccessGroupSeparatesItems() {
+        assertStored(params(group: "TEAM.a"), "a")
+        assertStored(params(group: "TEAM.b"), "b")
+
+        XCTAssertEqual(keychain.text("key", group: "TEAM.a"), "a")
+        assertReads(params(group: "TEAM.b"), "b")
+    }
+
+    func testFileKeychainNeverUsesAccessGroupOrSynchronizable() throws {
+        var queries: [[CFString: Any]] = []
+        keychain.failCopy = { queries.append($0); return nil }
+        let options = params(group: "TEAM.a", dataProtection: false)
+
+        assertStored(options, "value")
+        XCTAssertEqual(keychain.items.map { $0.group }, [FakeKeychain.defaultGroup])
+        XCTAssertTrue(try storage.containsKey(params: options).get())
+        assertReads(options, "value")
+        XCTAssertFalse(queries.isEmpty)
+        XCTAssertFalse(queries.contains { $0[kSecAttrAccessGroup] != nil || $0[kSecAttrSynchronizable] as? Bool == true })
+    }
+
+    func testMissingKeyWithoutKeychainEntitlementIsNotAnError() throws {
+        // An access control query always targets the data protection keychain, which fails without
+        // the entitlement that `usesDataProtectionKeychain: false` lets an app omit.
+        keychain.failCopy = { $0[kSecAttrAccessControl] != nil ? errSecMissingEntitlement : nil }
+
+        assertReads(params(dataProtection: false), nil)
+        XCTAssertFalse(try storage.containsKey(params: params(dataProtection: false)).get())
+        XCTAssertEqual(storage.readAll(params: params(nil, dataProtection: false)).status, errSecSuccess)
+
+        XCTAssertEqual(storage.read(params: params()).status, errSecMissingEntitlement)
+    }
+
+    // MARK: Errors are not hidden
+
+    func testReadAllReportsErrorsOfFallbackQueries() {
+        keychain.items = [.init("key", Data("value".utf8))]
+        let failures: [([CFString: Any]) -> Bool] = [
+            { $0[kSecAttrAccessControl] != nil },
+            { $0[kSecAttrAccessible] as? String == kSecAttrAccessibleAfterFirstUnlock as String }
+        ]
+        for fails in failures {
+            keychain.failCopy = { fails($0) ? errSecInteractionNotAllowed : nil }
+
+            let response = storage.readAll(params: params(nil))
+
+            XCTAssertEqual(response.status, errSecInteractionNotAllowed)
+            XCTAssertNil(response.value)
+        }
+    }
+
+    func testContainsKeyReportsErrors() {
+        keychain.failCopy = { _ in errSecInteractionNotAllowed }
+
+        guard case .failure(let error) = storage.containsKey(params: params()) else {
+            return XCTFail("Expected an error")
+        }
+        XCTAssertEqual(error.status, errSecInteractionNotAllowed)
+    }
+
+    // MARK: Secure Enclave
+
+    /// Stores a value the way versions up to 0.4.3 did: ciphertext and wrapped key in two items,
+    /// with the key tagged by service only.
+    @available(macOS 10.15, *)
+    private func storeInOldEnclaveFormat(_ value: String, account: String = "key", group: String = FakeKeychain.defaultGroup) throws {
+        let tag = Data(("fss.enclave." + FakeKeychain.service).utf8)
+        let privateKey: SecKey
+        if let existing = keychain.keys.first(where: { $0.tag == tag }) {
+            privateKey = existing.key
+        } else {
+            privateKey = try FakeKeychain.softwareKey()
+            keychain.keys.append(.init(tag: tag, group: FakeKeychain.defaultGroup, key: privateKey))
+        }
+        let publicKey = try XCTUnwrap(SecKeyCopyPublicKey(privateKey))
+        let aesKey = SymmetricKey(size: .bits256)
+        let keyData = aesKey.withUnsafeBytes { Data($0) }
+        let wrappedKey = try XCTUnwrap(
+            SecKeyCreateEncryptedData(publicKey, .eciesEncryptionCofactorX963SHA256AESGCM, keyData as CFData, nil) as Data?
+        )
+        let sealed = try XCTUnwrap(try AES.GCM.seal(Data(value.utf8), using: aesKey).combined)
+        keychain.items.append(.init(account, sealed, group: group, accessControl: accessControl(.userPresence)))
+        keychain.items.append(.init("fss.wrapped." + account, wrappedKey, group: group, accessControl: accessControl(.userPresence)))
+    }
+
+    func testEnclaveRoundTripUsesOneProtectedItem() throws {
+        assertStored(params(enclave: true), "secret")
+
+        XCTAssertEqual(keychain.items.map { $0.account }, ["key"])
+        let item = try XCTUnwrap(keychain.item("key"))
+        XCTAssertTrue(EnclaveEnvelope.matches(item.data))
+        XCTAssertNil(item.data.range(of: Data("secret".utf8)), "The value must be encrypted")
+        assertProtected(item, by: .userPresence)
+
+        assertReads(params(enclave: true), "secret")
+        XCTAssertEqual(storage.readAll(params: params(nil, enclave: true)).value as? [String: String], ["key": "secret"])
+
+        assertStored(params(enclave: true), "")
+        assertReads(params(enclave: true), "")
+        XCTAssertEqual(keychain.keys.count, 1)
+    }
+
+    func testOldEnclaveFormatIsReadAndReplacedByOneItem() throws {
+        try storeInOldEnclaveFormat("old")
+
+        assertReads(params(enclave: true), "old")
+        XCTAssertEqual(storage.readAll(params: params(nil, enclave: true)).value as? [String: String], ["key": "old"])
+
+        assertStored(params(enclave: true), "new")
+        XCTAssertEqual(keychain.items.map { $0.account }, ["key"])
+        assertReads(params(enclave: true), "new")
+    }
+
+    func testFailedEnclaveOverwriteKeepsTheOldValue() throws {
+        try storeInOldEnclaveFormat("old")
+        keychain.failUpdate = { _ in errSecInteractionNotAllowed }
+
+        XCTAssertEqual(storage.write(params: params(enclave: true), value: "new").status, errSecInteractionNotAllowed)
+        assertReads(params(enclave: true), "old")
+
+        keychain.failUpdate = { _ in nil }
+        assertStored(params(enclave: true), "newer")
+        keychain.failUpdate = { _ in errSecInteractionNotAllowed }
+
+        XCTAssertEqual(storage.write(params: params(enclave: true), value: "newest").status, errSecInteractionNotAllowed)
+        assertReads(params(enclave: true), "newer")
+    }
+
+    func testDamagedEnclaveItemIsAnError() throws {
+        assertStored(params(enclave: true), "secret")
+        let stored = try XCTUnwrap(keychain.item("key")).data
+        var changedTag = stored
+        changedTag[changedTag.count - 1] ^= 1
+        var changedVersion = stored
+        changedVersion[EnclaveEnvelope.magic.count] = 2
+        var changedLength = stored
+        changedLength[EnclaveEnvelope.magic.count + 1] = 0xFF
+
+        for data in [changedTag, changedVersion, changedLength, Data(stored.prefix(20)), EnclaveEnvelope.magic] {
+            keychain.items[0].data = data
+
+            let response = storage.read(params: params(enclave: true))
+
+            XCTAssertEqual(response.status, errSecDecode)
+            XCTAssertNil(response.value)
+            let all = storage.readAll(params: params(nil, enclave: true))
+            XCTAssertEqual(all.status, errSecDecode)
+            XCTAssertTrue(all.message?.contains("'key'") ?? false, all.message ?? "no message")
+        }
+    }
+
+    func testSynchronizableWriteKeepsTheKeyOfAnOldEnclaveValue() throws {
+        try storeInOldEnclaveFormat("old")
+
+        assertStored(params(synchronizable: true), "cloud")
+
+        assertReads(params(enclave: true), "old")
+    }
+
+    func testReadWithoutEnclaveKeyIsAnErrorAndCreatesNoKey() throws {
+        assertStored(params(enclave: true), "secret")
+        keychain.keys = []
+
+        let response = storage.read(params: params(enclave: true))
+
+        XCTAssertEqual(response.status, errSecDecode)
+        XCTAssertNil(response.value)
+        XCTAssertTrue(keychain.keys.isEmpty)
+    }
+
+    func testOldEnclaveValueWithoutWrappedKeyIsAnError() throws {
+        try storeInOldEnclaveFormat("old")
+        // Fixed bytes instead of the random ciphertext: 0x80 can never start UTF-8 text.
+        keychain.items[0].data = Data([0x80]) + keychain.items[0].data
+        keychain.items.removeAll { $0.account == "fss.wrapped.key" }
+
+        let response = storage.read(params: params(enclave: true))
+
+        XCTAssertEqual(response.status, errSecDecode)
+        XCTAssertNil(response.value)
+    }
+
+    func testTemporaryKeyFailureDoesNotReplaceTheEnclaveKey() {
+        assertStored(params(enclave: true), "secret")
+        keychain.failCopy = { $0[kSecClass] as? String == kSecClassKey as String ? errSecInteractionNotAllowed : nil }
+
+        XCTAssertEqual(storage.write(params: params(enclave: true), value: "new").status, errSecInteractionNotAllowed)
+        XCTAssertEqual(storage.read(params: params(enclave: true)).status, errSecInteractionNotAllowed)
+        XCTAssertEqual(keychain.keys.count, 1)
+
+        keychain.failCopy = { _ in nil }
+        assertReads(params(enclave: true), "secret")
+    }
+
+    func testPlainItemIsReadWithEnclaveAndUpgradedOnWrite() throws {
+        keychain.items = [.init("key", Data("plain".utf8))]
+
+        assertReads(params(enclave: true), "plain")
+        XCTAssertEqual(storage.readAll(params: params(nil, enclave: true)).value as? [String: String], ["key": "plain"])
+
+        assertStored(params(enclave: true), "secret")
+        XCTAssertEqual(keychain.items.count, 1)
+        XCTAssertTrue(EnclaveEnvelope.matches(try XCTUnwrap(keychain.item("key")).data))
+        assertProtected(keychain.item("key"), by: .userPresence)
+    }
+
+    func testEnclaveItemReadWithoutTheOptionIsAnError() {
+        assertStored(params("enclave", enclave: true), "secret")
+        // Same accessibility filter as a flagged item has in the real keychain.
+        keychain.items[0].accessControl = nil
+        keychain.items[0].accessible = kSecAttrAccessibleWhenUnlocked as String
+        assertStored(params("plain"), "text")
+
+        XCTAssertEqual(storage.read(params: params("enclave")).status, errSecDecode)
+        XCTAssertEqual(storage.readAll(params: params(nil)).value as? [String: String], ["plain": "text"])
+    }
+
+    func testPlainWriteOverOldEnclaveItemStaysReadable() throws {
+        try storeInOldEnclaveFormat("old")
+
+        assertStored(params(), "plain")
+
+        XCTAssertEqual(keychain.items.map { $0.account }, ["key"])
+        assertReads(params(), "plain")
+        assertReads(params(enclave: true), "plain")
+    }
+
+    func testFallbackWithoutEnclaveKeepsAccessControl() {
+        for (flags, expected) in [(nil, .userPresence), ("[biometryAny]", .biometryAny)] as [(String?, SecAccessControlCreateFlags)] {
+            keychain.items = []
+            keychain.isSecureEnclaveAvailable = false
+
+            assertStored(params(flags: flags, enclave: true), "secret")
+
+            XCTAssertEqual(keychain.text("key"), "secret")
+            assertProtected(keychain.item("key"), by: expected)
+            assertReads(params(flags: flags, enclave: true), "secret")
+            XCTAssertEqual(storage.delete(params: params(flags: flags, enclave: true)).status, errSecSuccess)
+            assertReads(params(flags: flags, enclave: true), nil)
+        }
+    }
+
+    func testKeyCreationFailureFallsBackOnlyOnSimulator() {
+        keychain.createKeyError = OSSecError(status: errSecNotAvailable, message: "no enclave")
+
+        let response = storage.write(params: params(enclave: true), value: "secret")
+        XCTAssertEqual(response.status, errSecNotAvailable)
+        XCTAssertEqual(response.message, "no enclave")
+        XCTAssertTrue(keychain.items.isEmpty)
+
+        keychain.isSimulator = true
+        assertStored(params(enclave: true), "secret")
+        assertProtected(keychain.item("key"), by: .userPresence)
+        assertReads(params(enclave: true), "secret")
+    }
+
+    func testDeleteAllKeepsTheEnclaveKeysOfOtherGroups() {
+        assertStored(params("none", enclave: true), "none")
+        assertStored(params("a", enclave: true, group: "TEAM.a"), "a")
+        assertStored(params("b", enclave: true, group: "TEAM.b"), "b")
+        XCTAssertEqual(keychain.keys.map { $0.group }, [FakeKeychain.defaultGroup, "TEAM.a", "TEAM.b"])
+
+        XCTAssertEqual(storage.deleteAll(params: params(nil, enclave: true, group: "TEAM.a")).status, errSecSuccess)
+
+        XCTAssertEqual(keychain.keys.map { $0.group }, [FakeKeychain.defaultGroup, "TEAM.b"])
+        assertReads(params("a", enclave: true, group: "TEAM.a"), nil)
+        assertReads(params("b", enclave: true, group: "TEAM.b"), "b")
+        assertReads(params("none", enclave: true), "none")
+    }
+
+    func testGroupedItemIsReadableWithoutNamingTheGroup() {
+        assertStored(params(enclave: true, group: "TEAM.a"), "a")
+
+        assertReads(params(enclave: true), "a")
+    }
+
+    func testOldEnclaveKeyIsStillUsedForItemsInAGroup() throws {
+        // Up to 0.4.3 the key tag ignored the access group.
+        try storeInOldEnclaveFormat("old", group: "TEAM.a")
+        let options = params(enclave: true, group: "TEAM.a")
+
+        assertReads(options, "old")
+        assertStored(params("other", enclave: true, group: "TEAM.a"), "new")
+        XCTAssertEqual(keychain.keys.count, 2)
+        assertReads(options, "old")
+    }
+
+    // MARK: Method channel
+
+    func testPluginReadsTheOptionNamesDartSends() {
+        let plugin = FlutterSecureStorageDarwinPlugin(storage: storage)
+        func parse(_ options: [String: Any?]) -> KeychainQueryParameters {
+            return plugin.parseCall(FlutterMethodCall(methodName: "read", arguments: ["key": "key", "options": options] as [String: Any])).0
+        }
+
+        let current = parse(["isInvisible": "true", "isNegative": "false", "shouldReturnPersistentReference": "true"])
+        XCTAssertEqual(current.isHidden, true)
+        XCTAssertEqual(current.isPlaceholder, false)
+        XCTAssertEqual(current.shouldReturnPersistentReference, true)
+
+        let old = parse(["isHidden": "true", "isPlaceholder": "true"])
+        XCTAssertEqual(old.isHidden, true)
+        XCTAssertEqual(old.isPlaceholder, true)
+
+        XCTAssertNil(parse([:]).isHidden)
+    }
+
+    func testPluginDoesNotReuseAnEarlierAuthentication() throws {
+        let plugin = FlutterSecureStorageDarwinPlugin(storage: storage)
+        let call = FlutterMethodCall(methodName: "read", arguments: ["key": "key", "options": ["useSecureEnclave": "true"]] as [String: Any])
+
+        let first = try XCTUnwrap(plugin.parseCall(call).0.authenticationContext)
+        let second = try XCTUnwrap(plugin.parseCall(call).0.authenticationContext)
+
+        XCTAssertFalse(first === second)
+        XCTAssertEqual(first.touchIDAuthenticationAllowableReuseDuration, 0)
+    }
+
+    func testWriteErrorMessageReachesFlutter() throws {
+        let plugin = FlutterSecureStorageDarwinPlugin(storage: storage)
+        let answered = expectation(description: "result")
+        var result: Any?
+
+        plugin.handle(FlutterMethodCall(methodName: "write", arguments: [
+            "key": "key",
+            "value": "secret",
+            "options": ["accountName": FakeKeychain.service, "accessControlFlags": "[faceOnly]"]
+        ] as [String: Any])) {
+            result = $0
+            answered.fulfill()
+        }
+        wait(for: [answered], timeout: 5)
+
+        let error = try XCTUnwrap(result as? FlutterError)
+        XCTAssertEqual(error.details as? OSStatus, errSecParam)
+        XCTAssertTrue(error.message?.contains("Unknown access control flag 'faceOnly'.") ?? false, error.message ?? "no message")
+        XCTAssertTrue(keychain.items.isEmpty)
     }
 }

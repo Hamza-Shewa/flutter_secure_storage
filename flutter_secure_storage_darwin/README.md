@@ -47,6 +47,27 @@ final storage = Platform.isMacOS
 
 This falls back to the legacy (non-data-protection) Keychain, which doesn't require `keychain-access-groups` or a provisioning profile.
 
+### iOS: Face ID
+
+If you use `accessControlFlags` or `useSecureEnclave`, add a reason for using Face ID to `ios/Runner/Info.plist`:
+
+```xml
+<key>NSFaceIDUsageDescription</key>
+<string>Used to unlock your saved data.</string>
+```
+
+## Access control and Secure Enclave
+
+- A write either applies the requested `accessControlFlags` or fails and leaves the existing value as it was. It never stores a value with less protection than requested.
+- `accessControlFlags` cannot be combined with `synchronizable: true`, or on macOS with `usesDataProtectionKeychain: false`. Writes with such options fail.
+- `AccessControlFlag.watch` needs iOS 18 or macOS 10.15. On iOS the app must also be built with Xcode 16 or newer.
+- When you add or change flags, existing items get them the next time they are written.
+- `useSecureEnclave` always uses access control (`userPresence` by default) and ignores `synchronizable`. On macOS it also needs `usesDataProtectionKeychain: true`. Without a Secure Enclave, as on some simulators and older Macs, the value is stored in the Keychain with the same access control.
+- Secure Enclave keys never leave the device. A value that was restored on another device cannot be decrypted, and reading it gives an error.
+- Overwriting an item that is protected by access control can show the biometric or passcode prompt, because the item is updated in place.
+- A failed write never deletes the existing item. If an item can no longer be accessed, for example because `biometryCurrentSet` was used and the enrolled biometrics changed, call `delete` for that key before writing it again.
+- Calls run one at a time. While one call waits for a biometric or passcode prompt, later calls wait as well.
+
 ## Usage
 
 Refer to the main [flutter_secure_storage README](../README.md) for common usage instructions.

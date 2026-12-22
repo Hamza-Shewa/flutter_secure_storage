@@ -14,52 +14,48 @@ import LocalAuthentication
 struct KeychainQueryParameters {
     /// `kSecAttrAccount` (iOS/macOS): The account identifier for the item in the keychain.
     var key: String?
-    
-    /// `kSecAttrAccessGroup` (iOS only): The access group for the item, used for app group sharing.
+
+    /// `kSecAttrAccessGroup`: The access group for the item, used for sharing between apps.
+    /// On macOS it only applies to the data protection keychain.
     var accessGroup: String?
-    
+
     /// `kSecAttrService` (iOS/macOS): The service or application name associated with the item.
     var service: String?
-    
+
     /// `kSecAttrSynchronizable` (iOS/macOS): Indicates whether the item is synchronized with iCloud.
     var isSynchronizable: Bool?
-    
+
     /// `kSecAttrAccessible` (iOS/macOS): The accessibility level of the item (e.g., when unlocked, after first unlock).
     var accessibilityLevel: String?
-    
+
     /// `kSecUseDataProtectionKeychain` (macOS only): Indicates whether the data protection keychain is used.
     var usesDataProtectionKeychain: Bool
-    
-    /// `kSecReturnData` (iOS/macOS): Indicates whether the item's data should be returned in queries.
-    var shouldReturnData: Bool?
-    
+
     /// `kSecAttrLabel` (iOS/macOS): A user-visible label for the keychain item.
     var itemLabel: String?
-    
+
     /// `kSecAttrDescription` (iOS/macOS): A description of the keychain item.
     var itemDescription: String?
-    
+
     /// `kSecAttrComment` (iOS/macOS): A comment associated with the keychain item.
     var itemComment: String?
-    
+
     /// `kSecAttrIsInvisible` (iOS/macOS): Indicates whether the item is hidden from user-visible lists.
     var isHidden: Bool?
-    
+
     /// `kSecAttrIsNegative` (iOS/macOS): Indicates whether the item is a placeholder or negative entry.
     var isPlaceholder: Bool?
-    
+
     /// `kSecAttrCreationDate` (iOS/macOS): The creation date of the keychain item.
     var creationDate: Date?
-    
+
     /// `kSecAttrModificationDate` (iOS/macOS): The last modification date of the keychain item.
     var lastModifiedDate: Date?
-    
-    /// `kSecMatchLimit` (iOS/macOS): Specifies the maximum number of results to return in a query (e.g., one or all).
-    var resultLimit: Int?
-    
-    /// `kSecReturnPersistentRef` (iOS/macOS): Indicates whether to return a persistent reference to the keychain item.
+
+    /// `kSecReturnPersistentRef` (iOS/macOS): Accepted for compatibility, but ignored: a persistent
+    /// reference is binary data, which the string based plugin API cannot return.
     var shouldReturnPersistentReference: Bool?
-    
+
     /// `kSecUseAuthenticationUI` (iOS/macOS): Controls how authentication UI is presented during secure operations.
     var authenticationUIBehavior: String?
 
@@ -77,6 +73,7 @@ struct KeychainQueryParameters {
 struct FlutterSecureStorageResponse {
     var status: OSStatus // The status of the keychain operation.
     var value: Any?      // The value retrieved or modified in the keychain.
+    var message: String? // Explains a failure beyond what the status says.
 }
 
 /// Represents an error in keychain operations.
@@ -85,97 +82,288 @@ struct OSSecError: Error {
     var message: String?
 }
 
+// MARK: - Keychain access
+
+/// The Security framework calls this plugin makes, so tests can replace the real keychain.
+protocol KeychainClient {
+    func copyMatching(_ query: [CFString: Any]) -> (status: OSStatus, result: AnyObject?)
+    func add(_ attributes: [CFString: Any]) -> OSStatus
+    func update(_ query: [CFString: Any], _ attributes: [CFString: Any]) -> OSStatus
+    func delete(_ query: [CFString: Any]) -> OSStatus
+
+    /// Creates a private key from `SecKeyCreateRandomKey` attributes.
+    func createKey(_ attributes: [CFString: Any]) throws -> SecKey
+
+    /// Whether this device has a Secure Enclave the app can use.
+    var isSecureEnclaveAvailable: Bool { get }
+
+    /// Whether this is a simulator, where the enclave can be reported as available and still fail.
+    var isSimulator: Bool { get }
+}
+
+/// The real keychain.
+struct SystemKeychainClient: KeychainClient {
+    func copyMatching(_ query: [CFString: Any]) -> (status: OSStatus, result: AnyObject?) {
+        var result: AnyObject?
+        let status = SecItemCopyMatching(query as CFDictionary, &result)
+        return (status, result)
+    }
+
+    func add(_ attributes: [CFString: Any]) -> OSStatus {
+        return SecItemAdd(attributes as CFDictionary, nil)
+    }
+
+    func update(_ query: [CFString: Any], _ attributes: [CFString: Any]) -> OSStatus {
+        return SecItemUpdate(query as CFDictionary, attributes as CFDictionary)
+    }
+
+    func delete(_ query: [CFString: Any]) -> OSStatus {
+        return SecItemDelete(query as CFDictionary)
+    }
+
+    func createKey(_ attributes: [CFString: Any]) throws -> SecKey {
+        var error: Unmanaged<CFError>?
+        guard let key = SecKeyCreateRandomKey(attributes as CFDictionary, &error) else {
+            throw OSSecError(status: errSecParam, message: error?.takeRetainedValue().localizedDescription)
+        }
+        return key
+    }
+
+    var isSecureEnclaveAvailable: Bool {
+        if #available(iOS 13.0, macOS 10.15, *) {
+            return SecureEnclave.isAvailable
+        }
+        return false
+    }
+
+    var isSimulator: Bool {
+        #if targetEnvironment(simulator)
+        return true
+        #else
+        return false
+        #endif
+    }
+}
+
+// MARK: - Secure Enclave item format
+
+/// The single keychain item that holds a Secure Enclave protected value.
+///
+/// Layout: magic (7 bytes), version (1), wrapped key length (4, big endian), wrapped AES key,
+/// nonce (12), ciphertext, tag (16).
+///
+/// Versions up to 0.4.3 kept the wrapped key in a second item, so an interrupted overwrite could
+/// pair a new key with an old value. One item is replaced as a whole or not at all.
+enum EnclaveEnvelope {
+    /// Starts with 0xFF, which never occurs in UTF-8, so a plain value cannot look like an envelope.
+    static let magic = Data([0xFF, 0x46, 0x53, 0x53, 0x45, 0x4E, 0x43]) // 0xFF "FSSENC"
+    static let version: UInt8 = 1
+    private static let nonceAndTagLength = 12 + 16
+
+    static func matches(_ data: Data) -> Bool {
+        return data.starts(with: magic)
+    }
+
+    static func encode(wrappedKey: Data, sealed: Data) -> Data {
+        var data = magic
+        data.append(version)
+        let length = UInt32(wrappedKey.count)
+        for shift in [24, 16, 8, 0] as [UInt32] {
+            data.append(UInt8((length >> shift) & 0xFF))
+        }
+        data.append(wrappedKey)
+        data.append(sealed)
+        return data
+    }
+
+    static func decode(_ data: Data) throws -> (wrappedKey: Data, sealed: Data) {
+        let malformed = OSSecError(status: errSecDecode, message: "The Secure Enclave item is damaged or was written by a newer plugin version.")
+        guard matches(data) else { throw malformed }
+        var rest = data.dropFirst(magic.count)
+        guard rest.first == version else { throw malformed }
+        rest = rest.dropFirst()
+        guard rest.count >= 4 else { throw malformed }
+        var length = 0
+        for byte in rest.prefix(4) {
+            length = (length << 8) | Int(byte)
+        }
+        rest = rest.dropFirst(4)
+        guard rest.count >= nonceAndTagLength, length <= rest.count - nonceAndTagLength else { throw malformed }
+        return (Data(rest.prefix(length)), Data(rest.dropFirst(length)))
+    }
+}
+
+// MARK: - Storage
+
+/// Reads and writes keychain items.
+///
+/// Calls are synchronous, and the plugin runs them one at a time on a serial queue. That is
+/// intentional: while one call waits for a biometric or passcode prompt, later calls wait too, so
+/// a prompt never competes with another one and a read never overtakes the write before it.
 class FlutterSecureStorage {
-    /// Parses the accessibility attribute into a CFString value.
-    private func parseAccessibleAttr(_ accessibilityLevel: String?) -> CFString {
+    /// A value found in the keychain, with the access group it was found in when known.
+    private struct StoredItem {
+        var data: Data
+        var accessGroup: String?
+    }
+
+    private static let wrappedKeyPrefix = "fss.wrapped."
+
+    private let keychain: KeychainClient
+
+    init(keychain: KeychainClient = SystemKeychainClient()) {
+        self.keychain = keychain
+    }
+
+    // MARK: Options
+
+    /// Parses the accessibility attribute into a CFString value. Nil when no level is configured.
+    private func parseAccessibleAttr(_ accessibilityLevel: String?) throws -> CFString? {
+        guard let accessibilityLevel = accessibilityLevel else { return nil }
         switch accessibilityLevel {
         case "passcode": return kSecAttrAccessibleWhenPasscodeSetThisDeviceOnly
         case "unlocked": return kSecAttrAccessibleWhenUnlocked
         case "unlocked_this_device": return kSecAttrAccessibleWhenUnlockedThisDeviceOnly
         case "first_unlock": return kSecAttrAccessibleAfterFirstUnlock
         case "first_unlock_this_device": return kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
-        default: return kSecAttrAccessibleWhenUnlocked
+        default: throw OSSecError(status: errSecParam, message: "Unknown accessibility level '\(accessibilityLevel)'.")
         }
     }
-    
-    /// Parses a string of comma-separated access control flags into SecAccessControlCreateFlags.
-    private func parseAccessControlFlags(_ flagString: String?) -> SecAccessControlCreateFlags {
-        guard let flagString = flagString else { return [] }
+
+    /// Splits the flag list sent by Dart (for example `[biometryAny, or, devicePasscode]`) into names.
+    private func accessControlFlagNames(_ params: KeychainQueryParameters) -> [String] {
+        let separators = CharacterSet(charactersIn: "[]").union(.whitespaces)
+        return (params.accessControlFlags ?? "")
+            .split(separator: ",")
+            .map { $0.trimmingCharacters(in: separators) }
+            .filter { !$0.isEmpty }
+    }
+
+    /// Converts flag names to SecAccessControlCreateFlags. A name that cannot be honoured is an
+    /// error: ignoring it would store the item with weaker protection than the caller asked for.
+    private func parseAccessControlFlags(_ names: [String]) throws -> SecAccessControlCreateFlags {
         var flags: SecAccessControlCreateFlags = []
-        let flagList = flagString.split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }
-        for dirtyFlag in flagList {
-            let flag = dirtyFlag.trimmingCharacters(in: CharacterSet(charactersIn: "[]"))
-               
-            switch flag {
-            case "userPresence":
-                flags.insert(.userPresence)
-            case "biometryAny":
-                flags.insert(.biometryAny)
-            case "biometryCurrentSet":
-                flags.insert(.biometryCurrentSet)
-            case "devicePasscode":
-                flags.insert(.devicePasscode)
-            case "or":
-                flags.insert(.or)
-            case "and":
-                flags.insert(.and)
-            case "privateKeyUsage":
-                flags.insert(.privateKeyUsage)
-            case "applicationPassword":
-                flags.insert(.applicationPassword)
-            default:
-                continue
+        for name in names {
+            switch name {
+            case "userPresence": flags.insert(.userPresence)
+            case "biometryAny": flags.insert(.biometryAny)
+            case "biometryCurrentSet": flags.insert(.biometryCurrentSet)
+            case "devicePasscode": flags.insert(.devicePasscode)
+            case "watch": flags.insert(try watchFlag())
+            case "or": flags.insert(.or)
+            case "and": flags.insert(.and)
+            case "privateKeyUsage": flags.insert(.privateKeyUsage)
+            case "applicationPassword": flags.insert(.applicationPassword)
+            default: throw OSSecError(status: errSecParam, message: "Unknown access control flag '\(name)'.")
             }
         }
         return flags
     }
-    
-    /// Creates an access control object based on the provided parameters.
-    private func createAccessControl(params: KeychainQueryParameters) -> SecAccessControl? {
-        // Without flags, skip SecAccessControl so kSecAttrSynchronizable is not silently dropped by the Security framework.
-        guard let flagString = params.accessControlFlags, !flagString.isEmpty else { return nil }
-        guard let accessibilityLevel = params.accessibilityLevel else { return nil }
-        let protection = parseAccessibleAttr(accessibilityLevel)
-        let flags = parseAccessControlFlags(params.accessControlFlags)
+
+    /// The paired Apple Watch constraint: `watch` on macOS 10.15+, `companion` on iOS 18+.
+    private func watchFlag() throws -> SecAccessControlCreateFlags {
+        #if os(macOS)
+        if #available(macOS 10.15, *) {
+            return .watch
+        }
+        #elseif os(iOS) && compiler(>=6.0) // The iOS 18 SDK ships with Swift 6.0.
+        if #available(iOS 18.0, *) {
+            return .companion
+        }
+        #endif
+        throw OSSecError(status: errSecUnimplemented, message: "The access control flag 'watch' needs iOS 18 or macOS 10.15.")
+    }
+
+    private func createAccessControl(protection: CFString, flags: SecAccessControlCreateFlags) throws -> SecAccessControl {
         var error: Unmanaged<CFError>?
-        let accessControl = SecAccessControlCreateWithFlags(nil, protection, flags, &error)
-        if let error = error?.takeRetainedValue() {
-            print("Error creating access control: \(error.localizedDescription)")
-            return nil
+        guard let accessControl = SecAccessControlCreateWithFlags(nil, protection, flags, &error) else {
+            throw OSSecError(status: errSecParam, message: error?.takeRetainedValue().localizedDescription ?? "The access control flags could not be applied.")
         }
         return accessControl
     }
 
-    /// Recreates the `SecAccessControl` object the way versions prior to 0.3.0 always did, even
-    /// with empty `accessControlFlags`, to find items stored under that legacy envelope.
-    private func legacyAccessControl(params: KeychainQueryParameters) -> SecAccessControl? {
-        guard let accessibilityLevel = params.accessibilityLevel else { return nil }
-        let protection = parseAccessibleAttr(accessibilityLevel)
-        let flags = parseAccessControlFlags(params.accessControlFlags)
-        var error: Unmanaged<CFError>?
-        let accessControl = SecAccessControlCreateWithFlags(nil, protection, flags, &error)
-        if error != nil { return nil }
-        return accessControl
+    private func usesSecureEnclave(_ params: KeychainQueryParameters) -> Bool {
+        return params.useSecureEnclave ?? false
     }
 
-    /// Fallback search query using the pre-0.3.0 `kSecAttrAccessControl` envelope, for items
-    /// written by older plugin versions (see #1158).
-    private func legacyQuery(from params: KeychainQueryParameters) -> [CFString: Any]? {
-        guard params.accessControlFlags == nil || params.accessControlFlags?.isEmpty == true else { return nil }
-        guard !(params.useSecureEnclave ?? false) else { return nil }
-        guard let accessControl = legacyAccessControl(params: params) else { return nil }
+    private func requiresAccessControl(_ params: KeychainQueryParameters) -> Bool {
+        return usesSecureEnclave(params) || !accessControlFlagNames(params).isEmpty
+    }
 
-        var query = baseQuery(from: params)
-        query.removeValue(forKey: kSecAttrAccessible)
-        query.removeValue(forKey: kSecAttrSynchronizable)
-        query[kSecAttrAccessControl] = accessControl
+    /// True on macOS when the data protection keychain is off. That keychain has no accessibility
+    /// levels, access control or access groups, and synchronizable queries lack the entitlement.
+    private func usesFileKeychain(_ params: KeychainQueryParameters) -> Bool {
+        #if os(macOS)
+        return !params.usesDataProtectionKeychain
+        #else
+        return false
+        #endif
+    }
+
+    private func accessGroup(_ params: KeychainQueryParameters) -> String? {
+        return usesFileKeychain(params) ? nil : params.accessGroup
+    }
+
+    /// Whether the item itself syncs. Ignored with the Secure Enclave, whose keys are device-bound.
+    private func isSynchronizable(_ params: KeychainQueryParameters) -> Bool {
+        return !usesSecureEnclave(params) && params.isSynchronizable == true
+    }
+
+    /// The synchronizable states to look at when an operation covers both.
+    private func synchronizableStates(_ params: KeychainQueryParameters) -> [Bool] {
+        return usesFileKeychain(params) || usesSecureEnclave(params) ? [false] : [true, false]
+    }
+
+    /// Rejects option combinations the keychain would ignore or store with less protection.
+    ///
+    /// Only writes are checked. Reads and deletes must keep working for items stored by versions
+    /// that accepted these combinations.
+    private func validateForWrite(_ params: KeychainQueryParameters) throws {
+        guard requiresAccessControl(params) else { return }
+        if usesFileKeychain(params) {
+            throw OSSecError(status: errSecParam, message: "accessControlFlags and useSecureEnclave need usesDataProtectionKeychain: true on macOS.")
+        }
+        if isSynchronizable(params) {
+            throw OSSecError(status: errSecParam, message: "accessControlFlags cannot be combined with synchronizable: true. Items with access control never sync to iCloud.")
+        }
+    }
+
+    // MARK: Queries
+
+    /// Matches an item by what makes it unique in the keychain (account, service, access group and
+    /// synchronizable state), whatever protection it was stored with.
+    private func identityQuery(account: String?, synchronizable: Bool, params: KeychainQueryParameters) -> [CFString: Any] {
+        var query: [CFString: Any] = [
+            kSecClass: kSecClassGenericPassword,
+            kSecAttrSynchronizable: synchronizable
+        ]
+        if let account = account {
+            query[kSecAttrAccount] = account
+        }
+        if let service = params.service {
+            query[kSecAttrService] = service
+        }
+        if let accessGroup = accessGroup(params) {
+            query[kSecAttrAccessGroup] = accessGroup
+        }
+        if let authenticationUIBehavior = params.authenticationUIBehavior {
+            query[kSecUseAuthenticationUI] = authenticationUIBehavior
+        }
+        if let authenticationContext = params.authenticationContext {
+            query[kSecUseAuthenticationContext] = authenticationContext
+        }
+        #if os(macOS)
+        if #available(macOS 10.15, *), params.usesDataProtectionKeychain {
+            query[kSecUseDataProtectionKeychain] = true
+        }
+        #endif
         return query
     }
 
     /// All accessibility levels the plugin has ever exposed, used to search for an item across
     /// every level when the current query's level doesn't match. kSecAttrAccessible is a strict
     /// filter, but keychain uniqueness on account+service+access group ignores it, so an item
-    /// written under one level becomes unreadable and un-addable after the caller switches
+    /// written under one level would otherwise become unreadable after the caller switches
     /// `IOSOptions(accessibility:)` to another.
     private static let allAccessibilityLevels: [CFString] = [
         kSecAttrAccessibleWhenUnlocked,
@@ -185,177 +373,238 @@ class FlutterSecureStorage {
         kSecAttrAccessibleWhenPasscodeSetThisDeviceOnly,
     ]
 
-    /// Builds a query for every accessibility level other than the one requested, so a lookup can
-    /// find an item written before the caller switched accessibility levels. Scoped the same way
-    /// as `legacyQuery`: skipped for accessControlFlags-protected and Secure Enclave items, which
-    /// have their own access semantics.
-    private func crossAccessibilityQueries(from params: KeychainQueryParameters) -> [[CFString: Any]] {
-        guard params.accessControlFlags == nil || params.accessControlFlags?.isEmpty == true else { return [] }
-        guard !(params.useSecureEnclave ?? false) else { return [] }
+    /// The queries that together find an item, in the order to try them:
+    /// 1. the configured accessibility level;
+    /// 2. the `kSecAttrAccessControl` envelope that versions prior to 0.3.0 always used, even
+    ///    without flags (see #1158). Those items never synced, so it has no synchronizable filter;
+    /// 3. every other accessibility level (see #1269).
+    ///
+    /// With access control flags or the Secure Enclave a single query without protection filter is
+    /// used, which also finds items stored before the flags were requested or changed.
+    private func searchQueries(account: String?, synchronizable: Bool, params: KeychainQueryParameters) throws -> [[CFString: Any]] {
+        let identity = identityQuery(account: account, synchronizable: synchronizable, params: params)
+        if requiresAccessControl(params) { return [identity] }
+        guard let currentLevel = try parseAccessibleAttr(params.accessibilityLevel) else { return [identity] }
 
-        let currentLevel = parseAccessibleAttr(params.accessibilityLevel)
-        return FlutterSecureStorage.allAccessibilityLevels
+        var primary = identity
+        primary[kSecAttrAccessible] = currentLevel
+
+        var legacy = identity
+        legacy.removeValue(forKey: kSecAttrSynchronizable)
+        legacy[kSecAttrAccessControl] = try createAccessControl(protection: currentLevel, flags: [])
+
+        let otherLevels: [[CFString: Any]] = FlutterSecureStorage.allAccessibilityLevels
             .filter { $0 != currentLevel }
             .map { level in
-                var query = baseQuery(from: params)
+                var query = identity
                 query[kSecAttrAccessible] = level
                 return query
             }
+        return [primary, legacy] + otherLevels
     }
 
-    /// Constructs a keychain query dictionary from the given parameters.
-    private func baseQuery(from params: KeychainQueryParameters) -> [CFString: Any] {
-        // Validate parameters
-        do {
-            try validateQueryParameters(params: params)
-        } catch {
-            fatalError("Validation failed: \(error)")
+    private func copyMatching(_ query: [CFString: Any], params: KeychainQueryParameters) -> (status: OSStatus, result: AnyObject?) {
+        let response = keychain.copyMatching(query)
+        // An access control filter always targets the data protection keychain. An app that turned
+        // that keychain off usually has no entitlement for it, so it has no items there either.
+        if response.status == errSecMissingEntitlement, usesFileKeychain(params), query[kSecAttrAccessControl] != nil {
+            return (errSecItemNotFound, nil)
         }
-        
-        var query: [CFString: Any] = [kSecClass: kSecClassGenericPassword]
-        
-        if let account = params.key {
-            query[kSecAttrAccount] = account
-        }
-        
-        if let service = params.service {
-            query[kSecAttrService] = service
-        }
+        return response
+    }
 
-        if let shouldReturnData = params.shouldReturnData {
-            query[kSecReturnData] = shouldReturnData
+    /// The attributes that protect an item. Throws instead of falling back to less protection.
+    private func protectionAttributes(_ params: KeychainQueryParameters) throws -> [CFString: Any] {
+        let level = try parseAccessibleAttr(params.accessibilityLevel)
+        if requiresAccessControl(params) {
+            let names = accessControlFlagNames(params)
+            // The Secure Enclave without flags requires user presence (biometry or passcode).
+            let flags = try parseAccessControlFlags(names.isEmpty ? ["userPresence"] : names)
+            return [kSecAttrAccessControl: try createAccessControl(protection: level ?? kSecAttrAccessibleWhenUnlocked, flags: flags)]
         }
+        // Without flags, skip SecAccessControl so kSecAttrSynchronizable is not silently dropped by the Security framework.
+        guard let accessible = level else { return [:] }
+        return [kSecAttrAccessible: accessible]
+    }
 
+    /// Attributes that only describe an item. They are stored with it but never searched on, so
+    /// changing a label does not hide existing items.
+    private func descriptiveAttributes(_ params: KeychainQueryParameters) -> [CFString: Any] {
+        var attributes: [CFString: Any] = [:]
         if let itemLabel = params.itemLabel {
-            query[kSecAttrLabel] = itemLabel
+            attributes[kSecAttrLabel] = itemLabel
         }
-
         if let itemDescription = params.itemDescription {
-            query[kSecAttrDescription] = itemDescription
+            attributes[kSecAttrDescription] = itemDescription
         }
-
         if let itemComment = params.itemComment {
-            query[kSecAttrComment] = itemComment
+            attributes[kSecAttrComment] = itemComment
         }
-
         if let isHidden = params.isHidden {
-            query[kSecAttrIsInvisible] = isHidden
+            attributes[kSecAttrIsInvisible] = isHidden
         }
-
         if let isPlaceholder = params.isPlaceholder {
-            query[kSecAttrIsNegative] = isPlaceholder
+            attributes[kSecAttrIsNegative] = isPlaceholder
+        }
+        return attributes
+    }
+
+    // MARK: Storing and finding items
+
+    /// Stores data under an account, replacing the value and protection of an existing item in place.
+    ///
+    /// The update matches on identity only and always carries the protection attributes. That way it
+    /// also reaches items stored under another accessibility level, the pre-0.3.0 envelope or other
+    /// flags, and never leaves them with their old, possibly weaker, protection. An existing item is
+    /// never deleted: when a write fails, the previous value is still there.
+    private func store(_ data: Data, account: String, params: KeychainQueryParameters) throws {
+        let protection = try protectionAttributes(params)
+        let synchronizable = isSynchronizable(params)
+        let identity = identityQuery(account: account, synchronizable: synchronizable, params: params)
+
+        var changes = descriptiveAttributes(params)
+        changes[kSecValueData] = data
+        if !usesFileKeychain(params) {
+            changes.merge(protection) { _, new in new }
         }
 
-        if let resultLimit = params.resultLimit {
-            query[kSecMatchLimit] = resultLimit == 1 ? kSecMatchLimitOne : kSecMatchLimitAll
+        var status = keychain.update(identity, changes)
+        if status == errSecItemNotFound {
+            var attributes = identity
+            attributes.merge(changes) { _, new in new }
+            attributes.merge(protection) { _, new in new }
+            if attributes[kSecAttrAccessControl] != nil {
+                // Always false here (see validateForWrite), and not meant to accompany access control.
+                attributes.removeValue(forKey: kSecAttrSynchronizable)
+            }
+            status = keychain.add(attributes)
+
+            if status == errSecDuplicateItem {
+                // The item appeared in between, for example from an app extension.
+                let retryStatus = keychain.update(identity, changes)
+                status = retryStatus == errSecItemNotFound ? errSecDuplicateItem : retryStatus
+            }
+        }
+        guard status == errSecSuccess else { throw OSSecError(status: status) }
+    }
+
+    private func findItem(account: String, params: KeychainQueryParameters) throws -> StoredItem? {
+        for var query in try searchQueries(account: account, synchronizable: isSynchronizable(params), params: params) {
+            query[kSecReturnData] = true
+            if usesSecureEnclave(params) {
+                // The access group tells which Secure Enclave key belongs to the item.
+                query[kSecReturnAttributes] = true
+            }
+            let (status, result) = copyMatching(query, params: params)
+            if status == errSecItemNotFound { continue }
+            guard status == errSecSuccess else { throw OSSecError(status: status) }
+
+            if let data = result as? Data {
+                return StoredItem(data: data, accessGroup: nil)
+            }
+            guard let item = result as? [CFString: Any], let data = item[kSecValueData] as? Data else { return nil }
+            return StoredItem(data: data, accessGroup: item[kSecAttrAccessGroup] as? String)
+        }
+        return nil
+    }
+
+    /// Turns stored data into the string value.
+    private func value(of item: StoredItem, account: String, params: KeychainQueryParameters) throws -> String? {
+        guard usesSecureEnclave(params) else {
+            if EnclaveEnvelope.matches(item.data) {
+                throw OSSecError(status: errSecDecode, message: "The value was stored with useSecureEnclave: true and can only be read with that option.")
+            }
+            return String(data: item.data, encoding: .utf8)
         }
 
-        if let shouldReturnPersistentReference = params.shouldReturnPersistentReference {
-            query[kSecReturnPersistentRef] = shouldReturnPersistentReference
-        }
-
-        if let authenticationUIBehavior = params.authenticationUIBehavior {
-            query[kSecUseAuthenticationUI] = authenticationUIBehavior
-        }
-
-        if let authenticationContext = params.authenticationContext {
-            query[kSecUseAuthenticationContext] = authenticationContext
-        }
-
-        // If Secure Enclave style gating requested but no flags provided,
-        // default to requiring user presence (biometry or passcode).
-        var effectiveParams = params
-        if (params.useSecureEnclave ?? false) && (params.accessControlFlags == nil || params.accessControlFlags?.isEmpty == true) {
-            effectiveParams.accessControlFlags = "userPresence"
-        }
-
-        if let accessControl = createAccessControl(params: effectiveParams) {
-            query[kSecAttrAccessControl] = accessControl
+        let plaintext: Data
+        if EnclaveEnvelope.matches(item.data) {
+            let envelope = try EnclaveEnvelope.decode(item.data)
+            plaintext = try decrypt(envelope.sealed, wrappedKey: envelope.wrappedKey, itemGroup: item.accessGroup, params: params)
+        } else if let wrappedKey = try findItem(account: wrappedKeyName(for: account), params: params) {
+            // Written by 0.4.3 or older: the wrapped key is in a companion item.
+            plaintext = try decrypt(item.data, wrappedKey: wrappedKey.data, itemGroup: item.accessGroup, params: params)
         } else {
-            if let accessibilityLevel = effectiveParams.accessibilityLevel {
-                query[kSecAttrAccessible] = parseAccessibleAttr(accessibilityLevel)
-            }
-            // Avoid synchronizable when device-bound enforcement is desired.
-            if let isSynchronizable = effectiveParams.isSynchronizable, !(effectiveParams.useSecureEnclave ?? false) {
-                query[kSecAttrSynchronizable] = isSynchronizable
-            }
+            // Written without the Secure Enclave. The next write upgrades it.
+            plaintext = item.data
         }
-        
-        #if os(macOS)
-        if #available(macOS 10.15, *), params.usesDataProtectionKeychain {
-            query[kSecUseDataProtectionKeychain] = true
+        guard let value = String(data: plaintext, encoding: .utf8) else {
+            throw OSSecError(status: errSecDecode, message: "The stored value is not readable text. Its encryption key may be missing.")
         }
-        #endif
-        
-        #if os(iOS)
-        if let accessGroup = params.accessGroup {
-            query[kSecAttrAccessGroup] = accessGroup
-        }
-        #endif
-
-        return query
+        return value
     }
 
     // MARK: - Secure Enclave Helpers
 
-    /// Constructs a stable tag for the Secure Enclave private key for a given service.
-    private func enclaveKeyTag(for service: String?) -> Data {
-        let serviceLabel = service ?? "flutter_secure_storage_service"
-        return ("fss.enclave." + serviceLabel).data(using: .utf8)!
+    /// The tag of the Secure Enclave private key for a service and access group. Without an access
+    /// group it equals the tag that versions up to 0.4.3 used for every group.
+    private func enclaveKeyTag(service: String?, accessGroup: String?) -> Data {
+        var label = "fss.enclave." + (service ?? "flutter_secure_storage_service")
+        if let accessGroup = accessGroup {
+            label += "\u{0}" + accessGroup
+        }
+        return Data(label.utf8)
     }
 
-    /// Ensures a Secure Enclave EC private key exists for the provided service, creating it if needed.
-    /// The private key uses hardcoded access control with .privateKeyUsage to allow crypto operations
-    /// without requiring user authentication (authentication is handled at the data item level).
-    @available(iOS 13.0, macOS 10.15, *)
-    private func ensureEnclavePrivateKey(service: String?) throws -> SecKey {
-        let tag = enclaveKeyTag(for: service) as CFData
-
-        let query: [CFString: Any] = [
+    private func enclaveKeyQuery(service: String?, accessGroup: String?) -> [CFString: Any] {
+        var query: [CFString: Any] = [
             kSecClass: kSecClassKey,
             kSecAttrKeyType: kSecAttrKeyTypeECSECPrimeRandom,
-            kSecAttrApplicationTag: tag,
-            kSecReturnRef: true
+            kSecAttrApplicationTag: enclaveKeyTag(service: service, accessGroup: accessGroup)
         ]
-        var item: CFTypeRef?
-        let status = SecItemCopyMatching(query as CFDictionary, &item)
-        if status == errSecSuccess, let item = item {
-            return (item as! SecKey)
+        if let accessGroup = accessGroup {
+            query[kSecAttrAccessGroup] = accessGroup
+        }
+        #if os(macOS)
+        if #available(macOS 10.15, *) {
+            query[kSecUseDataProtectionKeychain] = true
+        }
+        #endif
+        return query
+    }
+
+    /// Finds the Secure Enclave private key. Nil only when it does not exist; any other failure,
+    /// such as a locked device, is thrown so that it never leads to a replacement key.
+    private func findEnclavePrivateKey(service: String?, accessGroup: String?) throws -> SecKey? {
+        var query = enclaveKeyQuery(service: service, accessGroup: accessGroup)
+        query[kSecReturnRef] = true
+        let (status, result) = keychain.copyMatching(query)
+        if status == errSecItemNotFound { return nil }
+        guard status == errSecSuccess, let key = result else {
+            throw OSSecError(status: status == errSecSuccess ? errSecDecode : status, message: "The Secure Enclave key could not be loaded.")
+        }
+        return (key as! SecKey)
+    }
+
+    /// Returns the Secure Enclave private key for writing, creating it if needed.
+    /// The private key uses hardcoded access control with .privateKeyUsage to allow crypto operations
+    /// without requiring user authentication (authentication is handled at the data item level).
+    private func ensureEnclavePrivateKey(params: KeychainQueryParameters) throws -> SecKey {
+        let group = accessGroup(params)
+        if let key = try findEnclavePrivateKey(service: params.service, accessGroup: group) {
+            return key
         }
 
-        var attributes: [CFString: Any] = [
+        var privateKeyAttributes: [CFString: Any] = [
+            kSecAttrIsPermanent: true,
+            kSecAttrApplicationTag: enclaveKeyTag(service: params.service, accessGroup: group),
+            kSecAttrAccessControl: try createAccessControl(
+                protection: kSecAttrAccessibleWhenUnlockedThisDeviceOnly,
+                flags: .privateKeyUsage
+            )
+        ]
+        if let group = group {
+            privateKeyAttributes[kSecAttrAccessGroup] = group
+        }
+        return try keychain.createKey([
             kSecAttrKeyType: kSecAttrKeyTypeECSECPrimeRandom,
             kSecAttrKeySizeInBits: 256,
             kSecAttrTokenID: kSecAttrTokenIDSecureEnclave,
-            kSecPrivateKeyAttrs: [
-                kSecAttrIsPermanent: true,
-                kSecAttrApplicationTag: tag
-            ]
-        ]
-        // Use hardcoded access control with .privateKeyUsage for the SE private key.
-        // This allows crypto operations without user authentication prompts.
-        // User authentication is handled at the data item level via accessControlFlags.
-        let keyAccessControl = SecAccessControlCreateWithFlags(
-            nil,
-            kSecAttrAccessibleWhenUnlockedThisDeviceOnly,
-            .privateKeyUsage,
-            nil
-        )
-        if let ac = keyAccessControl {
-            var privateAttrs = attributes[kSecPrivateKeyAttrs] as! [CFString: Any]
-            privateAttrs[kSecAttrAccessControl] = ac
-            attributes[kSecPrivateKeyAttrs] = privateAttrs
-        }
-
-        var error: Unmanaged<CFError>?
-        guard let privateKey = SecKeyCreateRandomKey(attributes as CFDictionary, &error) else {
-            throw OSSecError(status: errSecParam, message: error?.takeRetainedValue().localizedDescription)
-        }
-        return privateKey
+            kSecPrivateKeyAttrs: privateKeyAttributes
+        ])
     }
 
     /// Wraps a symmetric key using ECIES with the provided public key.
-    @available(iOS 13.0, macOS 10.15, *)
     private func wrapSymmetricKey(_ keyData: Data, using publicKey: SecKey) throws -> Data {
         let algorithm = SecKeyAlgorithm.eciesEncryptionCofactorX963SHA256AESGCM
         guard SecKeyIsAlgorithmSupported(publicKey, .encrypt, algorithm) else {
@@ -369,7 +618,6 @@ class FlutterSecureStorage {
     }
 
     /// Unwraps a symmetric key using ECIES with the provided private key.
-    @available(iOS 13.0, macOS 10.15, *)
     private func unwrapSymmetricKey(_ wrappedData: Data, using privateKey: SecKey) throws -> Data {
         let algorithm = SecKeyAlgorithm.eciesEncryptionCofactorX963SHA256AESGCM
         guard SecKeyIsAlgorithmSupported(privateKey, .decrypt, algorithm) else {
@@ -377,524 +625,243 @@ class FlutterSecureStorage {
         }
         var error: Unmanaged<CFError>?
         guard let decrypted = SecKeyCreateDecryptedData(privateKey, algorithm, wrappedData as CFData, &error) as Data? else {
-            throw OSSecError(status: errSecAuthFailed, message: error?.takeRetainedValue().localizedDescription)
+            throw OSSecError(status: errSecDecode, message: error?.takeRetainedValue().localizedDescription)
         }
         return decrypted
     }
 
-    /// Deletes the Secure Enclave private key for the provided service.
-    @available(iOS 13.0, macOS 10.15, *)
-    private func deleteEnclavePrivateKey(service: String?) {
-        let tag = enclaveKeyTag(for: service) as CFData
-        let query: [CFString: Any] = [
-            kSecClass: kSecClassKey,
-            kSecAttrKeyType: kSecAttrKeyTypeECSECPrimeRandom,
-            kSecAttrApplicationTag: tag
-        ]
-        _ = SecItemDelete(query as CFDictionary)
+    /// Unwraps an AES key with the private key of the configured access group, the group the item
+    /// was found in, or the key without group that versions up to 0.4.3 always used.
+    /// Never creates a key: a new one could not decrypt anything and would hide that the old is lost.
+    private func findAndUnwrapSymmetricKey(_ wrappedKey: Data, itemGroup: String?, params: KeychainQueryParameters) throws -> Data {
+        var groups: [String?] = []
+        for group in [accessGroup(params), itemGroup] where group != nil && !groups.contains(group) {
+            groups.append(group)
+        }
+        groups.append(nil)
+
+        var failure = OSSecError(status: errSecDecode, message: "The Secure Enclave key for this value no longer exists.")
+        for group in groups {
+            do {
+                if let privateKey = try findEnclavePrivateKey(service: params.service, accessGroup: group) {
+                    return try unwrapSymmetricKey(wrappedKey, using: privateKey)
+                }
+            } catch let error as OSSecError {
+                failure = error
+            }
+        }
+        throw failure
     }
 
-    /// Composes the companion key name used to store the wrapped AES key for a data item key.
-    private func wrappedKeyName(for account: String) -> String { "fss.wrapped." + account }
-
-    /// Builds a keychain query for the wrapped AES key item.
-    private func wrappedKeyQuery(from params: KeychainQueryParameters, account: String, returnData: Bool) -> [CFString: Any] {
-        var baseParams = params
-        baseParams.shouldReturnData = returnData
-        baseParams.isSynchronizable = false
-        baseParams.accessControlFlags = params.accessControlFlags // prompts apply on unwrap
-        var query = baseQuery(from: baseParams)
-        query[kSecAttrAccount] = wrappedKeyName(for: account)
-        return query
+    /// Decrypts nonce + ciphertext + tag with a wrapped AES key.
+    private func decrypt(_ sealed: Data, wrappedKey: Data, itemGroup: String?, params: KeychainQueryParameters) throws -> Data {
+        guard #available(iOS 13.0, macOS 10.15, *) else {
+            throw OSSecError(status: errSecUnimplemented, message: "Secure Enclave values need iOS 13 or macOS 10.15.")
+        }
+        let keyData = try findAndUnwrapSymmetricKey(wrappedKey, itemGroup: itemGroup, params: params)
+        do {
+            return try AES.GCM.open(AES.GCM.SealedBox(combined: sealed), using: SymmetricKey(data: keyData))
+        } catch {
+            throw OSSecError(status: errSecDecode, message: "The value could not be decrypted: \(error)")
+        }
     }
-    
-    private func validateQueryParameters(params: KeychainQueryParameters) throws {
-        // Match limit
-        if params.resultLimit == 1, params.shouldReturnData == true {
-            throw OSSecError(status: errSecParam, message: "Cannot use kSecMatchLimitAll when expecting a single result with kSecReturnData.")
+
+    /// Encrypts a value with a new AES key that is wrapped by the Secure Enclave key.
+    ///
+    /// Returns nil when this device or simulator has no usable Secure Enclave. The caller then
+    /// stores the value itself, still under the access control flags.
+    private func seal(_ plaintext: Data, params: KeychainQueryParameters) throws -> Data? {
+        guard #available(iOS 13.0, macOS 10.15, *), keychain.isSecureEnclaveAvailable else { return nil }
+
+        let privateKey: SecKey
+        do {
+            privateKey = try ensureEnclavePrivateKey(params: params)
+        } catch {
+            if keychain.isSimulator { return nil }
+            throw error
+        }
+        guard let publicKey = SecKeyCopyPublicKey(privateKey) else {
+            throw OSSecError(status: errSecParam, message: "The Secure Enclave key has no public key.")
         }
 
-        // Invisible and negative
-        if params.isHidden == true, params.isPlaceholder == true {
-            throw OSSecError(status: errSecParam, message: "Cannot use both kSecAttrIsInvisible and kSecAttrIsNegative together.")
+        let aesKey = SymmetricKey(size: .bits256)
+        let keyData = aesKey.withUnsafeBytes { Data($0) }
+        let wrappedKey = try wrapSymmetricKey(keyData, using: publicKey)
+        guard let sealed = try AES.GCM.seal(plaintext, using: aesKey).combined else {
+            throw OSSecError(status: errSecParam, message: "The value could not be encrypted.")
         }
+        return EnclaveEnvelope.encode(wrappedKey: wrappedKey, sealed: sealed)
+    }
 
-        // Persistent reference
-        if params.shouldReturnPersistentReference == true, params.shouldReturnData == true {
-            throw OSSecError(status: errSecParam, message: "Cannot use kSecReturnPersistentRef and kSecReturnData together.")
+    /// The companion account that versions up to 0.4.3 used to store the wrapped AES key.
+    private func wrappedKeyName(for account: String) -> String {
+        return FlutterSecureStorage.wrappedKeyPrefix + account
+    }
+
+    // MARK: - Operations
+
+    /// Runs an operation and converts a thrown error to a failed response.
+    private func respond(_ operation: () throws -> Any?) -> FlutterSecureStorageResponse {
+        do {
+            return FlutterSecureStorageResponse(status: errSecSuccess, value: try operation())
+        } catch {
+            let failure = asOSSecError(error)
+            return FlutterSecureStorageResponse(status: failure.status, value: nil, message: failure.message)
         }
+    }
+
+    private func asOSSecError(_ error: Error) -> OSSecError {
+        return (error as? OSSecError) ?? OSSecError(status: errSecParam, message: "\(error)")
     }
 
     /// Checks if a key exists in the keychain.
     /// This function checks both synchronizable and non-synchronizable states.
     internal func containsKey(params: KeychainQueryParameters) -> Result<Bool, OSSecError> {
-        /// Helper function to query the keychain.
-        func queryKeychain(withSynchronizable synchronizable: Bool?) -> OSStatus {
-            var modifiedParams = params
-            modifiedParams.isSynchronizable = synchronizable // Modify the synchronizable parameter for the query.
-            modifiedParams.shouldReturnData = false              // Ensuring no data is returned.
-            let query = baseQuery(from: modifiedParams)
-            let status = SecItemCopyMatching(query as CFDictionary, nil)
-
-            // Fall back to the legacy SecAccessControl envelope for items written by older
-            // plugin versions (see #1158).
-            if status == errSecItemNotFound, let legacy = legacyQuery(from: modifiedParams) {
-                let legacyStatus = SecItemCopyMatching(legacy as CFDictionary, nil)
-                if legacyStatus != errSecItemNotFound { return legacyStatus }
-            }
-
-            // Fall back across every other accessibility level for items written before the
-            // caller switched IOSOptions(accessibility:).
-            if status == errSecItemNotFound {
-                for otherQuery in crossAccessibilityQueries(from: modifiedParams) {
-                    let otherStatus = SecItemCopyMatching(otherQuery as CFDictionary, nil)
-                    if otherStatus != errSecItemNotFound { return otherStatus }
+        do {
+            for synchronizable in synchronizableStates(params) {
+                for var query in try searchQueries(account: params.key, synchronizable: synchronizable, params: params) {
+                    query[kSecReturnData] = false
+                    let status = copyMatching(query, params: params).status
+                    if status == errSecSuccess { return .success(true) }
+                    if status != errSecItemNotFound { return .failure(OSSecError(status: status)) }
                 }
             }
-
-            return status
-        }
-
-        // Check synchronizable items first, unless the data protection keychain is off.
-        if !skipSynchronizableQueries(params) {
-            let statusSync = queryKeychain(withSynchronizable: true)
-            if statusSync == errSecSuccess {
-                return .success(true)
-            } else if statusSync != errSecItemNotFound {
-                return .failure(OSSecError(status: statusSync))
-            }
-        }
-
-        // Check non-synchronizable items.
-        let statusNonSync = queryKeychain(withSynchronizable: false)
-        if statusNonSync == errSecSuccess {
-            return .success(true)
-        } else if statusNonSync == errSecItemNotFound {
             return .success(false)
-        } else {
-            return .failure(OSSecError(status: statusNonSync))
+        } catch {
+            return .failure(asOSSecError(error))
         }
     }
 
     /// Reads all items from the keychain matching the query parameters.
+    ///
+    /// Fails when any of the queries fails, or when a Secure Enclave value cannot be decrypted. A
+    /// partial result would look as if the missing items do not exist.
     internal func readAll(params: KeychainQueryParameters) -> FlutterSecureStorageResponse {
-        func collectResults(from ref: AnyObject?, into results: inout [String: String]) {
-            guard let items = ref as? [[CFString: Any]] else { return }
-            for item in items {
-                guard let key = item[kSecAttrAccount] as? String else { continue }
+        return respond {
+            var results: [String: String] = [:]
+            for var query in try searchQueries(account: nil, synchronizable: isSynchronizable(params), params: params) {
+                query[kSecMatchLimit] = kSecMatchLimitAll
+                query[kSecReturnAttributes] = true
+                query[kSecReturnData] = true
 
-                // Skip wrapped key items (they're companion items for Secure Enclave)
-                if key.hasPrefix("fss.wrapped.") {
-                    continue
-                }
+                let (status, result) = copyMatching(query, params: params)
+                if status == errSecItemNotFound { continue }
+                guard status == errSecSuccess else { throw OSSecError(status: status) }
 
-                // Already found via a previous query (e.g. the current envelope); don't overwrite.
-                if results[key] != nil {
-                    continue
-                }
+                for item in (result as? [[CFString: Any]]) ?? [] {
+                    // Skip wrapped key items (companions of old Secure Enclave items) and keys that
+                    // an earlier query already found.
+                    guard let key = item[kSecAttrAccount] as? String,
+                          !key.hasPrefix(FlutterSecureStorage.wrappedKeyPrefix),
+                          results[key] == nil,
+                          let data = item[kSecValueData] as? Data else { continue }
+                    // Without the option, Secure Enclave items are left out like any other item that
+                    // is not text, so that they don't block reading the rest.
+                    if !usesSecureEnclave(params), EnclaveEnvelope.matches(data) { continue }
 
-                // If Secure Enclave is enabled, try to decrypt the item
-                if params.useSecureEnclave == true {
-                    var itemParams = params
-                    itemParams.key = key
-                    let readResult = read(params: itemParams)
-                    if readResult.status == errSecSuccess, let value = readResult.value as? String {
-                        results[key] = value
-                    } else {
-                        // Fallback: if Secure Enclave read failed (no wrapped key), try plain text
-                        if let data = item[kSecValueData] as? Data,
-                           let value = String(data: data, encoding: .utf8) {
-                            results[key] = value
-                        }
-                    }
-                } else {
-                    // Standard read: decode as UTF-8
-                    if let data = item[kSecValueData] as? Data,
-                       let value = String(data: data, encoding: .utf8) {
-                        results[key] = value
+                    let stored = StoredItem(data: data, accessGroup: item[kSecAttrAccessGroup] as? String)
+                    do {
+                        results[key] = try value(of: stored, account: key, params: params)
+                    } catch let error as OSSecError {
+                        throw OSSecError(status: error.status, message: "Could not read '\(key)'. \(error.message ?? "")")
                     }
                 }
             }
+            return results
         }
-
-        var query = baseQuery(from: params)
-        query[kSecMatchLimit] = kSecMatchLimitAll
-        query[kSecReturnAttributes] = true
-        query[kSecReturnData] = true
-
-        var ref: AnyObject?
-        let status = SecItemCopyMatching(query as CFDictionary, &ref)
-
-        guard status == errSecSuccess || status == errSecItemNotFound else {
-            return FlutterSecureStorageResponse(status: status, value: nil)
-        }
-
-        var results: [String: String] = [:]
-        if status == errSecSuccess {
-            collectResults(from: ref, into: &results)
-        }
-
-        // Also check the legacy SecAccessControl envelope so items written by older plugin
-        // versions are included (see #1158).
-        if var legacy = legacyQuery(from: params) {
-            legacy[kSecMatchLimit] = kSecMatchLimitAll
-            legacy[kSecReturnAttributes] = true
-            legacy[kSecReturnData] = true
-
-            var legacyRef: AnyObject?
-            let legacyStatus = SecItemCopyMatching(legacy as CFDictionary, &legacyRef)
-            if legacyStatus == errSecSuccess {
-                collectResults(from: legacyRef, into: &results)
-            }
-        }
-
-        // Also check every other accessibility level so items written before the caller
-        // switched levels are included.
-        for var otherQuery in crossAccessibilityQueries(from: params) {
-            otherQuery[kSecMatchLimit] = kSecMatchLimitAll
-            otherQuery[kSecReturnAttributes] = true
-            otherQuery[kSecReturnData] = true
-
-            var otherRef: AnyObject?
-            let otherStatus = SecItemCopyMatching(otherQuery as CFDictionary, &otherRef)
-            if otherStatus == errSecSuccess {
-                collectResults(from: otherRef, into: &results)
-            }
-        }
-
-        return FlutterSecureStorageResponse(status: errSecSuccess, value: results)
     }
 
-    /// Reads a single item from the keychain.
+    /// Reads a single item from the keychain. The value is nil when the item does not exist.
     internal func read(params: KeychainQueryParameters) -> FlutterSecureStorageResponse {
-        // If Secure Enclave flow is not requested, do the standard lookup
-        if !(params.useSecureEnclave ?? false) {
-            let query = baseQuery(from: params)
-            var ref: AnyObject?
-            var status = SecItemCopyMatching(query as CFDictionary, &ref)
-
-            // Fall back to the legacy SecAccessControl envelope for items written by older
-            // plugin versions (see #1158).
-            if status == errSecItemNotFound, let legacy = legacyQuery(from: params) {
-                status = SecItemCopyMatching(legacy as CFDictionary, &ref)
+        return respond {
+            guard let account = params.key else {
+                throw OSSecError(status: errSecParam, message: "A key is required.")
             }
-
-            // Fall back across every other accessibility level for items written before the
-            // caller switched IOSOptions(accessibility:).
-            if status == errSecItemNotFound {
-                for otherQuery in crossAccessibilityQueries(from: params) {
-                    status = SecItemCopyMatching(otherQuery as CFDictionary, &ref)
-                    if status != errSecItemNotFound { break }
-                }
-            }
-
-            if (status == errSecItemNotFound) {
-                return FlutterSecureStorageResponse(status: errSecSuccess, value: nil)
-            }
-            guard status == errSecSuccess, let data = ref as? Data else {
-                return FlutterSecureStorageResponse(status: status, value: nil)
-            }
-            let value = String(data: data, encoding: .utf8)
-            return FlutterSecureStorageResponse(status: status, value: value)
-        }
-
-        // Secure Enclave path: fetch wrapped AES key, unwrap, then decrypt payload
-        guard let account = params.key else {
-            return FlutterSecureStorageResponse(status: errSecParam, value: nil)
-        }
-        let keyQuery = wrappedKeyQuery(from: params, account: account, returnData: true)
-        var keyRef: AnyObject?
-        let keyStatus = SecItemCopyMatching(keyQuery as CFDictionary, &keyRef)
-        if keyStatus == errSecItemNotFound {
-            // No wrapped key or value
-            return FlutterSecureStorageResponse(status: errSecSuccess, value: nil)
-        }
-        guard keyStatus == errSecSuccess, let wrappedKeyData = keyRef as? Data else {
-            return FlutterSecureStorageResponse(status: keyStatus, value: nil)
-        }
-
-        // Read encrypted data payload
-        var dataParams = params
-        dataParams.shouldReturnData = true
-        let dataQuery = baseQuery(from: dataParams)
-        var dataRef: AnyObject?
-        let dataStatus = SecItemCopyMatching(dataQuery as CFDictionary, &dataRef)
-        if dataStatus == errSecItemNotFound {
-            return FlutterSecureStorageResponse(status: errSecSuccess, value: nil)
-        }
-        guard dataStatus == errSecSuccess, let encryptedData = dataRef as? Data else {
-            return FlutterSecureStorageResponse(status: dataStatus, value: nil)
-        }
-
-        // Unwrap AES key via Secure Enclave
-        if #available(iOS 13.0, macOS 10.15, *) {
-            do {
-                let privateKey = try ensureEnclavePrivateKey(service: params.service)
-                let aesKeyData = try unwrapSymmetricKey(wrappedKeyData, using: privateKey)
-                let key = SymmetricKey(data: aesKeyData)
-                // Encrypted blob format: nonce(12) + ciphertext+tag
-                guard encryptedData.count > 12 else {
-                    return FlutterSecureStorageResponse(status: errSecDecode, value: nil)
-                }
-                let nonceData = encryptedData.prefix(12)
-                let ctData = encryptedData.suffix(encryptedData.count - 12)
-                let sealedBox = try AES.GCM.SealedBox(nonce: AES.GCM.Nonce(data: nonceData), ciphertext: ctData.dropLast(16), tag: ctData.suffix(16))
-                let plaintext = try AES.GCM.open(sealedBox, using: key)
-                let value = String(data: plaintext, encoding: .utf8)
-                return FlutterSecureStorageResponse(status: errSecSuccess, value: value)
-            } catch {
-                // If unwrapping fails (e.g., no enclave), gracefully fall back to standard read
-                var fallbackParams = params
-                fallbackParams.useSecureEnclave = false
-                let query = baseQuery(from: fallbackParams)
-                var ref: AnyObject?
-                let status = SecItemCopyMatching(query as CFDictionary, &ref)
-                if (status == errSecItemNotFound) {
-                    return FlutterSecureStorageResponse(status: errSecSuccess, value: nil)
-                }
-                guard status == errSecSuccess, let data = ref as? Data else {
-                    return FlutterSecureStorageResponse(status: status, value: nil)
-                }
-                let value = String(data: data, encoding: .utf8)
-                return FlutterSecureStorageResponse(status: status, value: value)
-            }
-        } else {
-            // Fallback for OS versions without required APIs: standard read with access control
-            var fallbackParams = params
-            fallbackParams.useSecureEnclave = false
-            let query = baseQuery(from: fallbackParams)
-            var ref: AnyObject?
-            let status = SecItemCopyMatching(query as CFDictionary, &ref)
-            if (status == errSecItemNotFound) {
-                return FlutterSecureStorageResponse(status: errSecSuccess, value: nil)
-            }
-            guard status == errSecSuccess, let data = ref as? Data else {
-                return FlutterSecureStorageResponse(status: status, value: nil)
-            }
-            let value = String(data: data, encoding: .utf8)
-            return FlutterSecureStorageResponse(status: status, value: value)
+            guard let item = try findItem(account: account, params: params) else { return nil }
+            return try value(of: item, account: account, params: params)
         }
     }
 
     /// Writes an item to the keychain. Updates if the key already exists.
     internal func write(params: KeychainQueryParameters, value: String) -> FlutterSecureStorageResponse {
-        if !(params.useSecureEnclave ?? false) {
-            let keyExists = (containsKey(params: params).getOrElse(false))
-            var query = baseQuery(from: params)
-
-            if keyExists {
-                let update: [CFString: Any] = [kSecValueData: value.data(using: .utf8) as Any]
-                let status = SecItemUpdate(query as CFDictionary, update as CFDictionary)
-
-                if status == errSecSuccess {
-                    return FlutterSecureStorageResponse(status: status, value: nil)
-                } else {
-                    _ = delete(params: params)
-                }
+        return respond {
+            guard let account = params.key else {
+                throw OSSecError(status: errSecParam, message: "A key is required.")
             }
+            try validateForWrite(params)
 
-            query[kSecValueData] = value.data(using: .utf8)
-            let status = SecItemAdd(query as CFDictionary, nil)
-            return FlutterSecureStorageResponse(status: status, value: nil)
-        }
-
-        // Secure Enclave-backed: encrypt with per-item AES key wrapped by enclave key
-        guard let account = params.key else {
-            return FlutterSecureStorageResponse(status: errSecParam, value: nil)
-        }
-
-        // Ensure enclave private key exists
-        if #available(iOS 13.0, macOS 10.15, *) {
-            do {
-                let privateKey = try ensureEnclavePrivateKey(service: params.service)
-                guard let publicKey = SecKeyCopyPublicKey(privateKey) else {
-                    return FlutterSecureStorageResponse(status: errSecParam, value: nil)
-                }
-
-                // Generate random AES key and encrypt value
-                let aesKey = SymmetricKey(size: .bits256)
-                let nonce = AES.GCM.Nonce()
-                let sealed = try AES.GCM.seal(Data(value.utf8), using: aesKey, nonce: nonce)
-                let nonceBytes = Data(nonce)
-                let blob = nonceBytes + sealed.ciphertext + sealed.tag
-
-                // Wrap AES key with Enclave public key
-                let wrappedKey = try wrapSymmetricKey(Data(aesKey.withUnsafeBytes { Data($0) }), using: publicKey)
-
-                // Store wrapped key under companion account
-                var keyParams = params
-                keyParams.key = wrappedKeyName(for: account)
-                keyParams.shouldReturnData = false
-                keyParams.isSynchronizable = false
-                var keyQuery = baseQuery(from: keyParams)
-                keyQuery[kSecValueData] = wrappedKey
-                // Upsert wrapped key item
-                let keyExists = (containsKey(params: keyParams).getOrElse(false))
-                var keyStatus: OSStatus
-                if keyExists {
-                    keyStatus = SecItemUpdate(keyQuery as CFDictionary, [kSecValueData: wrappedKey] as CFDictionary)
-                } else {
-                    keyStatus = SecItemAdd(keyQuery as CFDictionary, nil)
-                }
-                guard keyStatus == errSecSuccess else {
-                    return FlutterSecureStorageResponse(status: keyStatus, value: nil)
-                }
-
-                // Store encrypted payload under original account
-                var dataParams = params
-                dataParams.shouldReturnData = false
-                var dataQuery = baseQuery(from: dataParams)
-                dataQuery[kSecValueData] = blob
-                let dataExists = (containsKey(params: params).getOrElse(false))
-                var dataStatus: OSStatus
-                if dataExists {
-                    dataStatus = SecItemUpdate(dataQuery as CFDictionary, [kSecValueData: blob] as CFDictionary)
-                } else {
-                    dataStatus = SecItemAdd(dataQuery as CFDictionary, nil)
-                }
-                return FlutterSecureStorageResponse(status: dataStatus, value: nil)
-            } catch {
-                return FlutterSecureStorageResponse(status: errSecParam, value: nil)
+            let plaintext = Data(value.utf8)
+            var data = plaintext
+            if usesSecureEnclave(params), let sealed = try seal(plaintext, params: params) {
+                data = sealed
             }
-        } else {
-            // Fallback for OS versions without required APIs: store using standard Keychain with access control
-            var fallbackParams = params
-            fallbackParams.useSecureEnclave = false
-            let keyExists = (containsKey(params: fallbackParams).getOrElse(false))
-            var query = baseQuery(from: fallbackParams)
-            if keyExists {
-                let update: [CFString: Any] = [kSecValueData: value.data(using: .utf8) as Any]
-                let status = SecItemUpdate(query as CFDictionary, update as CFDictionary)
-                return FlutterSecureStorageResponse(status: status, value: nil)
-            } else {
-                query[kSecValueData] = value.data(using: .utf8)
-                let status = SecItemAdd(query as CFDictionary, nil)
-                return FlutterSecureStorageResponse(status: status, value: nil)
+            try store(data, account: account, params: params)
+
+            // The new value no longer needs the wrapped key of an older version. The value is stored
+            // at this point, so a failure here is not a failed write. A synchronizable write leaves
+            // the local item, which still needs the key, as it was.
+            if !isSynchronizable(params) {
+                _ = keychain.delete(identityQuery(account: wrappedKeyName(for: account), synchronizable: false, params: params))
             }
+            return nil
         }
     }
 
     /// Deletes an item from the keychain.
     internal func delete(params: KeychainQueryParameters) -> FlutterSecureStorageResponse {
-        // Delete primary item across sync variants/accessibility permutations.
-        let primaryResult = performDelete(params: params, clearKey: false)
-        if primaryResult.status != errSecSuccess {
-            return primaryResult
-        }
-
-        // If Secure Enclave flow is used, also remove the wrapped AES key companion item.
-        if params.useSecureEnclave == true, let account = params.key {
-            var keyParams = params
-            keyParams.key = wrappedKeyName(for: account)
-            let wrappedResult = performDelete(params: keyParams, clearKey: false)
-            if wrappedResult.status != errSecSuccess {
-                return wrappedResult
+        return respond {
+            guard let account = params.key else {
+                throw OSSecError(status: errSecParam, message: "A key is required.")
             }
+            try performDelete(account: account, params: params)
+            // If Secure Enclave flow is used, also remove the wrapped AES key of older versions.
+            if usesSecureEnclave(params) {
+                try performDelete(account: wrappedKeyName(for: account), params: params)
+            }
+            return nil
         }
-
-        return FlutterSecureStorageResponse(status: errSecSuccess, value: nil)
     }
 
     /// Deletes all items matching the query parameters.
-    /// If Secure Enclave is enabled, also deletes the Secure Enclave private key.
+    /// If Secure Enclave is enabled, also deletes the private key of this service and access group.
     internal func deleteAll(params: KeychainQueryParameters) -> FlutterSecureStorageResponse {
-        let result = performDelete(params: params, clearKey: true)
-
-        // If Secure Enclave is enabled, also delete the SE private key
-        if params.useSecureEnclave == true {
-            if #available(iOS 13.0, macOS 10.15, *) {
-                deleteEnclavePrivateKey(service: params.service)
+        return respond {
+            try performDelete(account: nil, params: params)
+            // Only after the items are gone, because they are unreadable without the key. A key that
+            // stays behind is harmless and is used again by the next write.
+            if usesSecureEnclave(params) {
+                _ = keychain.delete(enclaveKeyQuery(service: params.service, accessGroup: accessGroup(params)))
             }
+            return nil
         }
-
-        return result
     }
 
-    /// True on macOS when the data protection keychain is off, where a
-    /// synchronizable query lacks the entitlement to run.
-    private func skipSynchronizableQueries(_ params: KeychainQueryParameters) -> Bool {
-        #if os(macOS)
-        return !params.usesDataProtectionKeychain
-        #else
-        return false
-        #endif
-    }
-
-    /// Private helper method to perform keychain deletion.
-    /// Attempts to delete items with both synchronizable states and without accessibility constraints
-    /// to ensure complete removal regardless of how items were originally stored.
-    ///
-    /// - Parameters:
-    ///   - params: The keychain query parameters
-    ///   - clearKey: If true, removes the key constraint to delete all items; if false, deletes specific key
-    /// - Returns: Response indicating success or failure of the deletion operation
-    private func performDelete(params: KeychainQueryParameters, clearKey: Bool) -> FlutterSecureStorageResponse {
-        func deleteFromKeychain(withSynchronizable synchronizable: Bool?) -> OSStatus {
-            var modifiedParams = params
-
-            if clearKey {
-                modifiedParams.key = nil
-            }
-
-            modifiedParams.isSynchronizable = synchronizable
-            modifiedParams.accessibilityLevel = nil
-            modifiedParams.accessControlFlags = nil
-
-            let query = baseQuery(from: modifiedParams)
-            return SecItemDelete(query as CFDictionary)
+    /// Deletes one account, or every account when nil, in both synchronizable states and whatever
+    /// protection the items were stored with.
+    private func performDelete(account: String?, params: KeychainQueryParameters) throws {
+        let statuses = synchronizableStates(params).map { synchronizable in
+            keychain.delete(identityQuery(account: account, synchronizable: synchronizable, params: params))
         }
-
-        // Without the data protection keychain there's no synchronizable item to
-        // delete, and the query lacks the entitlement to run.
-        let statusSync = skipSynchronizableQueries(params)
-            ? errSecItemNotFound
-            : deleteFromKeychain(withSynchronizable: true)
-        let statusNonSync = deleteFromKeychain(withSynchronizable: false)
-
-        // Return success if both operations report item not found
-        if statusSync == errSecItemNotFound && statusNonSync == errSecItemNotFound {
-            return FlutterSecureStorageResponse(status: errSecSuccess, value: nil)
+        // Success if any state was deleted, or if there was nothing to delete.
+        if statuses.contains(errSecSuccess) { return }
+        if let status = statuses.first(where: { $0 != errSecItemNotFound }) {
+            throw OSSecError(status: status)
         }
-
-        // Return success if either operation succeeded
-        if statusSync == errSecSuccess || statusNonSync == errSecSuccess {
-            return FlutterSecureStorageResponse(status: errSecSuccess, value: nil)
-        }
-
-        // Return the first error encountered
-        let status = statusSync != errSecItemNotFound ? statusSync : statusNonSync
-
-        return FlutterSecureStorageResponse(status: status, value: nil)
     }
 
     internal func getPersistentReference(params: KeychainQueryParameters) -> FlutterSecureStorageResponse {
-        var query = baseQuery(from: params)
+        var query = identityQuery(account: params.key, synchronizable: isSynchronizable(params), params: params)
         query[kSecReturnPersistentRef] = true
-
-        var ref: AnyObject?
-        let status = SecItemCopyMatching(query as CFDictionary, &ref)
-        return FlutterSecureStorageResponse(status: status, value: ref)
+        let (status, result) = keychain.copyMatching(query)
+        return FlutterSecureStorageResponse(status: status, value: result)
     }
 
     internal func getItemFromPersistentReference(_ persistentRef: Data) -> FlutterSecureStorageResponse {
-        let query: [CFString: Any] = [
+        let (status, result) = keychain.copyMatching([
             kSecValuePersistentRef: persistentRef,
             kSecReturnAttributes: true,
             kSecReturnData: true
-        ]
-
-        var ref: AnyObject?
-        let status = SecItemCopyMatching(query as CFDictionary, &ref)
-        return FlutterSecureStorageResponse(status: status, value: ref)
-    }
-}
-
-extension Result where Success == Bool, Failure == OSSecError {
-    /// Extracts the value from the result or returns a default value in case of an error.
-    func getOrElse(_ defaultValue: Bool) -> Bool {
-        switch self {
-        case .success(let value): return value
-        case .failure: return defaultValue
-        }
+        ])
+        return FlutterSecureStorageResponse(status: status, value: result)
     }
 }

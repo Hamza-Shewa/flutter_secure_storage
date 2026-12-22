@@ -1,5 +1,30 @@
 # Changelog
 
+## Unreleased
+
+
+### ⚠ Behavior changes
+
+* **darwin:** values written with `useSecureEnclave` are now stored in one keychain item instead of two. This version reads both formats, but older plugin versions cannot read values written by this version.
+* **darwin:** a write fails instead of storing the value with less protection when `accessControlFlags` cannot be applied, are combined with `synchronizable: true`, or are used on macOS with `usesDataProtectionKeychain: false`. The last one also applies to `useSecureEnclave`.
+* **darwin:** `AccessControlFlag.watch` is no longer silently ignored. It is applied on iOS 18 and macOS 10.15 or newer, and is an error on older versions.
+* **darwin:** `groupId` is now used on macOS when the data protection keychain is on. Items that were written while it was ignored are in the app's default access group, and are only found without `groupId` or with that group.
+* **darwin:** reading a Secure Enclave value that cannot be decrypted returns an error instead of `null`. Values stored without the Secure Enclave can be read with `useSecureEnclave: true`, which used to return `null`.
+* **darwin:** `readAll` returns an error when a part of the items cannot be read, for example because the device is locked, instead of leaving them out.
+* **darwin:** overwriting an item that is protected by `accessControlFlags` or `useSecureEnclave` can now show the authentication prompt. The item is updated in place, while it used to be deleted and added again. If the item can no longer be unlocked, the write fails until you call `delete` for that key.
+* **darwin:** authentication is no longer skipped when the device was unlocked in the last 30 seconds. One call still prompts once for all the items it needs.
+
+
+### Bug Fixes
+
+* **darwin:** never delete the existing item when a write fails
+* **darwin:** apply newly requested or changed `accessControlFlags` to existing items when they are written
+* **darwin:** keep the iCloud copy of an item when writing with `synchronizable: false`
+* **darwin:** keep the Secure Enclave key of other access groups on `deleteAll`, and never create a new key while reading
+* **darwin:** apply `isInvisible` and `isNegative`, which were ignored
+* **darwin:** find items after `label`, `description` or `comment` changes
+* **darwin:** return an error for invalid options instead of crashing
+
 ## [0.4.3](https://github.com/juliansteenbakker/flutter_secure_storage/compare/flutter_secure_storage_darwin-v0.4.2...flutter_secure_storage_darwin-v0.4.3) (2026-09-16)
 
 
