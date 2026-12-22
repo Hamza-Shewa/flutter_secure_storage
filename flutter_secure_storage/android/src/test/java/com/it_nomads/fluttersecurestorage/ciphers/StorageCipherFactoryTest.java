@@ -79,11 +79,13 @@ public class StorageCipherFactoryTest {
     }
 
     @Test
-    public void noSavedMarkers_writesCurrentAlgorithmsToPrefs() {
-        factory("RSA_ECB_OAEPwithSHA_256andMGF1Padding", "AES_GCM_NoPadding");
+    public void noSavedMarkers_constructorDoesNotWriteThem() {
+        // They must only be saved once the store has been opened with them: written any earlier,
+        // a cancelled biometric prompt leaves default data marked as biometric.
+        factory("AES_GCM_NoPadding", "AES_GCM_NoPadding");
 
-        assertEquals("RSA_ECB_OAEPwithSHA_256andMGF1Padding", namespacedPrefs.getString(PREF_KEY_ALGORITHM, null));
-        assertEquals("AES_GCM_NoPadding",                     namespacedPrefs.getString(PREF_STORAGE_ALGORITHM, null));
+        assertNull(namespacedPrefs.getString(PREF_KEY_ALGORITHM, null));
+        assertNull(namespacedPrefs.getString(PREF_STORAGE_ALGORITHM, null));
     }
 
     @Test
@@ -127,8 +129,7 @@ public class StorageCipherFactoryTest {
     public void getSavedKeyAlgorithm_noMarkers_isDefaultNotCurrent() {
         StorageCipherFactory f = factory("AES_GCM_NoPadding", "AES_GCM_NoPadding");
 
-        // The constructor just wrote "AES_GCM_NoPadding" as the marker (no markers existed),
-        // but the true saved algorithm must still read as the assumed default (OAEP).
+        // Without a marker the data uses the default (OAEP), whatever is configured now.
         assertEquals(KeyCipherAlgorithm.RSA_ECB_OAEPwithSHA_256andMGF1Padding, f.getSavedKeyAlgorithm());
         assertEquals(KeyCipherAlgorithm.AES_GCM_NoPadding, f.getCurrentKeyAlgorithm());
     }
@@ -211,7 +212,7 @@ public class StorageCipherFactoryTest {
     @Test
     public void noSavedMarkers_migrateWithBackup_doesNotWriteAlgorithmsToPrefs() {
         // When migrateWithBackup=true and no markers exist, the constructor must
-        // NOT write the current algorithms (step 7 of the migration flow does that).
+        // NOT write the current algorithms.
         HashMap<String, Object> options = new HashMap<>();
         options.put(FlutterSecureStorageConfig.PREF_OPTION_MIGRATE_WITH_BACKUP, "true");
         FlutterSecureStorageConfig backupConfig = new FlutterSecureStorageConfig(options);

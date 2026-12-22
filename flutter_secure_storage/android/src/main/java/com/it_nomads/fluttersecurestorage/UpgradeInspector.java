@@ -55,9 +55,14 @@ public final class UpgradeInspector {
     // don't clear, so it outlives the data it describes.
     static final String DISCARDED_MARKER_KEY = "FlutterSecureStorageLegacyDataDiscarded";
 
-    private static final String BACKUP_SUFFIX = "_BACKUP";
+    private static final String BACKUP_SUFFIX = MigrationBackup.BACKUP_SUFFIX;
 
     private UpgradeInspector() {}
+
+    /** Records that unreadable data was deleted, for the next {@link #inspect}. */
+    static void markDiscarded(NamespacedConfigSource configSource) {
+        configSource.edit().putString(DISCARDED_MARKER_KEY, REASON_DECRYPT_FAILED).commit();
+    }
 
     /**
      * Inspects stored data and returns a status map for the method channel. A
@@ -85,7 +90,7 @@ public final class UpgradeInspector {
         String sampleValue = null;
         for (Map.Entry<String, ?> entry : dataPrefs.getAll().entrySet()) {
             String key = entry.getKey();
-            if (!(entry.getValue() instanceof String) || !key.contains(keyPrefix) || key.endsWith(BACKUP_SUFFIX)) {
+            if (!(entry.getValue() instanceof String) || !key.startsWith(keyPrefix + "_") || key.endsWith(BACKUP_SUFFIX)) {
                 continue;
             }
             entryCount++;
@@ -107,8 +112,9 @@ public final class UpgradeInspector {
             return status(STATE_OK, REASON_NONE, 0, false, "No stored data.");
         }
 
-        String savedKeyAlgorithm = StorageCipherFactory.readSavedKeyAlgorithm(configSource);
-        String savedStorageAlgorithm = StorageCipherFactory.readSavedStorageAlgorithm(configSource);
+        String[] savedAlgorithms = StoreMigration.savedAlgorithms(dataPrefs, configSource);
+        String savedKeyAlgorithm = savedAlgorithms[0];
+        String savedStorageAlgorithm = savedAlgorithms[1];
 
         if (savedKeyAlgorithm == null || savedStorageAlgorithm == null) {
             return unreadable(config, REASON_MISSING_ALGORITHM_MARKERS, entryCount,
@@ -162,7 +168,7 @@ public final class UpgradeInspector {
 
         try {
             // Pass the saved algorithms as the current ones so the factory
-            // doesn't see an algorithm change and doesn't write anything.
+            // doesn't see an algorithm change.
             StorageCipherFactory factory = new StorageCipherFactory(
                     configSource, savedKeyAlgorithm, savedStorageAlgorithm, config);
             StorageCipher cipher = factory.getSavedStorageCipher(context, null);
@@ -173,7 +179,11 @@ public final class UpgradeInspector {
                 throw (VirtualMachineError) e;
             }
             Log.w(TAG, "Trial decryption of stored data failed", e);
-            return unreadable(config, REASON_DECRYPT_FAILED, entryCount,
+            boolean lost = e instanceof Exception && FailureClassifier.classify(
+                    StorageCipherFactory.explainRsaFailure(context, config, (Exception) e))
+                    == FailureClassifier.Verdict.KEY_LOST;
+            return status(STATE_LEGACY_DATA_UNREADABLE, REASON_DECRYPT_FAILED, entryCount,
+                    lost && config.shouldDeleteOnFailure(),
                     "Stored data could not be decrypted: " + e.getMessage());
         }
     }

@@ -24,10 +24,16 @@ enum AndroidBiometricType {
   /// Only Class 3 (strong) biometrics are accepted — e.g. fingerprint or
   /// hardware-backed face recognition. Device credentials (PIN, pattern,
   /// password) are explicitly rejected.
+  ///
+  /// Android invalidates the key when the user enrolls a new fingerprint or
+  /// face. The stored data is then lost.
   strongBiometricOnly,
 
   /// Strong biometrics **or** device credentials (PIN, pattern, password) are
   /// accepted. This is the default.
+  ///
+  /// Android 9 and 10 can't accept device credentials for this, so there it is
+  /// the same as [strongBiometricOnly].
   biometricOrDeviceCredential,
 }
 
@@ -130,38 +136,47 @@ class AndroidOptions extends Options {
        _requireBiometricConfirmation = requireBiometricConfirmation,
        _legacyEncryptedPrefsRecovery = legacyEncryptedPrefsRecovery;
 
-  /// When an error is detected, automatically reset all data. This will prevent
-  /// fatal errors regarding an unknown key however keep in mind that it will
-  /// PERMANENTLY erase the data when an error occurs.
+  /// Whether to PERMANENTLY delete data that can never be decrypted again: the
+  /// whole store when its key is lost, or a single entry when only that one is
+  /// damaged.
+  ///
+  /// Temporary problems, such as a cancelled prompt, a lockout or a locked
+  /// device, always return an error and never delete anything. So do errors of
+  /// a biometric key that don't prove that the key is lost.
+  ///
+  /// When `false`, nothing is deleted and the error is returned. Call
+  /// `deleteAll` to start over.
   ///
   /// Defaults to true.
   final bool _resetOnError;
 
   /// When the encryption algorithm changes, automatically migrate existing data
-  /// to the new algorithm. This preserves data across algorithm upgrades.
-  /// If false, data will be lost when algorithm changes unless resetOnError
-  /// is true.
+  /// to the new algorithm. The data stays readable with the old key until the
+  /// migration has succeeded, also when a prompt is cancelled.
+  /// If false, the old data is deleted when [_resetOnError] is true, and
+  /// otherwise every call returns an error.
   ///
   /// Defaults to true.
   final bool _migrateOnAlgorithmChange;
 
-  /// Enable crash-resistant migration with backup protection.
-  /// Creates backup copies of encrypted data before migration starts.
-  /// If migration fails or crashes, data can be recovered from backup.
-  /// Works in conjunction with migrateOnAlgorithmChange.
+  /// No longer needed: every migration is now saved in one step, so a failure
+  /// or crash leaves the old data as it was. Backups that older versions left
+  /// behind are restored whether this is set or not.
   ///
   /// Defaults to false.
   final bool _migrateWithBackup;
 
   /// Whether to enforce biometric/PIN authentication.
   ///
-  /// When `true`, the plugin will throw an exception if the device
-  /// has no PIN, pattern, password, or biometric enrolled. The key will
-  /// be generated with setUserAuthenticationRequired(true).
+  /// When `true`, reads and writes return an error if the device can't do the
+  /// authentication that [_biometricType] asks for.
   ///
-  /// When `false` (default), the plugin will gracefully degrade
-  /// to storing data without biometric protection if unavailable.
-  /// The key will be generated with setUserAuthenticationRequired(false).
+  /// When `false` (default), a new store is created without biometric
+  /// protection in that case, and gets the protection on a later call once the
+  /// device supports it. A store that is already protected is never opened
+  /// without authentication.
+  ///
+  /// `delete`, `deleteAll` and `containsKey` never need authentication.
   ///
   /// **Security note:** Set to `true` for highly sensitive data
   /// that must never be stored without authentication.
@@ -236,6 +251,8 @@ class AndroidOptions extends Options {
   ///
   /// This allows multiple `FlutterSecureStorage` instances to use different
   /// cipher algorithms without conflicting KeyStore entries or key storage.
+  /// Instances with different options that share a store migrate it back and
+  /// forth.
   ///
   /// Prefer this over the legacy `sharedPreferencesName` (removed in v11)
   /// for namespace isolation.

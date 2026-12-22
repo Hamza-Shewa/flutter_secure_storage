@@ -1,5 +1,31 @@
 # Changelog
 
+## Unreleased
+
+
+### ⚠ Behavior changes
+
+* **android:** `resetOnError` only deletes data whose key is proven lost, or a single damaged entry. A cancelled prompt, a lockout, a locked device and unknown errors of a biometric key now return an error and keep the data.
+* **android:** `read` returns an error instead of the text "Data has been reset".
+* **android:** changed biometric options are applied on the next call, instead of being ignored until the app restarts. Instances with different options on one store migrate it back and forth: give each its own `storageNamespace`.
+* **android:** with `enforceBiometrics: true`, a key is never created with less protection than requested. The error is returned on devices where the prompt was silently skipped before.
+* **android:** a key whose protection was changed can't be read by older versions of the plugin.
+* **android:** `migrateWithBackup` no longer creates backups, because every migration is now saved in one step. Backups of older versions are still restored.
+* **darwin:** see the changelog of `flutter_secure_storage_darwin`. Among others, a write fails instead of storing a value with less protection than requested.
+
+
+### Bug Fixes
+
+* **android:** keep all data when a migration is cancelled, fails or is interrupted
+* **android:** end the endless reset loop when a new key fails too
+* **android:** only reset the key of the failing algorithm, so that other stores keep theirs
+* **android:** `readAll` drops damaged entries instead of the whole store
+* **android:** report every discarded store in `checkUpgradeStatus()`
+* **android:** don't ask for biometrics in `delete`, `deleteAll` and `containsKey`
+* **android:** show one prompt when several calls are made at once, and dismiss it when the engine is destroyed
+* **android:** add biometric protection to a store that was created before the user enrolled biometrics
+* **android:** don't bring back deleted values from backups or version 9 data
+
 ## [11.2.0](https://github.com/juliansteenbakker/flutter_secure_storage/compare/flutter_secure_storage-v11.1.1...flutter_secure_storage-v11.2.0) (2026-09-16)
 
 

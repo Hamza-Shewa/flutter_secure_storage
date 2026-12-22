@@ -14,7 +14,7 @@ public class MigrationBackup {
 
     private static final String TAG = "MigrationBackup";
     private static final String BACKUP_STATUS_KEY = "FlutterSecureStorageBackupStatus";
-    private static final String BACKUP_SUFFIX = "_BACKUP";
+    static final String BACKUP_SUFFIX = "_BACKUP";
     private static final String MIGRATED_SUFFIX = "_MIGRATED";  // stored in configSource, not dataSource
 
     public static final String STATUS_STARTED = "started";

@@ -359,7 +359,7 @@ void main() {
 
     // Note: On real devices, Secure Enclave will prompt for device
     // passcode/biometrics. Enter your device passcode when prompted - it should
-    // only prompt once per test run due to LAContext reuse (30 second window).
+    // prompt once per call.
     testWidgets('iOS device: readAll with Secure Enclave items',
         skip: !(Platform.isIOS &&
             !Platform.environment.containsKey('SIMULATOR_DEVICE_NAME')),
@@ -510,8 +510,7 @@ void main() {
       },
     );
 
-    testWidgets(
-        'iOS device: item written without SE returns null when read with SE',
+    testWidgets('iOS device: item written without SE can be read with SE',
         skip: !(Platform.isIOS &&
             !Platform.environment.containsKey('SIMULATOR_DEVICE_NAME')),
         (tester) async {
@@ -526,13 +525,13 @@ void main() {
         iOptions: IOSOptions.defaultOptions,
       );
 
-      // Reading the same key with useSecureEnclave=true should return null
-      // because no SE-wrapped companion key exists for this item.
+      // Turning on useSecureEnclave must not hide existing values. The next
+      // write protects them.
       final readWithSE = await storage.read(
         key: key,
         iOptions: const IOSOptions(useSecureEnclave: true),
       );
-      expect(readWithSE, isNull);
+      expect(readWithSE, value);
 
       // The original item is still accessible via the standard path.
       final readWithoutSE = await storage.read(

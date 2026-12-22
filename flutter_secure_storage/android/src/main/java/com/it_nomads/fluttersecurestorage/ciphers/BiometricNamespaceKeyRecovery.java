@@ -9,6 +9,8 @@ import com.it_nomads.fluttersecurestorage.FlutterSecureStorageConfig;
 import java.util.Map;
 
 import javax.crypto.Cipher;
+import javax.crypto.spec.GCMParameterSpec;
+import javax.crypto.spec.SecretKeySpec;
 
 /**
  * Moves the wrapped app key when an app switches between sharedPreferencesName
@@ -36,13 +38,13 @@ public final class BiometricNamespaceKeyRecovery {
     }
 
     /** The KeyCipher for the OLD location's Keystore key; its getCipher() needs authentication. */
-    public static KeyCipher sourceKeyCipher(Context context, FlutterSecureStorageConfig config) throws Exception {
-        return KeyCipherAlgorithm.AES_GCM_NoPadding.keyCipher.apply(context, sourceConfig(config));
+    public static KeyCipherImplementationAES23 sourceKeyCipher(Context context, FlutterSecureStorageConfig config) {
+        return new KeyCipherImplementationAES23(context, sourceConfig(config));
     }
 
     /** The KeyCipher for the NEW location's Keystore key; its getCipher() needs authentication. */
-    public static KeyCipher targetKeyCipher(Context context, FlutterSecureStorageConfig config) throws Exception {
-        return KeyCipherAlgorithm.AES_GCM_NoPadding.keyCipher.apply(context, config);
+    public static KeyCipherImplementationAES23 targetKeyCipher(Context context, FlutterSecureStorageConfig config) {
+        return new KeyCipherImplementationAES23(context, config);
     }
 
     /** Decrypts the app key stored at the old location using an authenticated DECRYPT-mode cipher. */
@@ -62,10 +64,41 @@ public final class BiometricNamespaceKeyRecovery {
                                          Cipher authenticatedCipher, byte[] appKey) throws Exception {
         SharedPreferences prefs = context.getSharedPreferences(
                 config.getEffectiveKeyStoragePrefsName(), Context.MODE_PRIVATE);
-        byte[] encrypted = authenticatedCipher.doFinal(appKey);
-        prefs.edit()
-                .putString(StorageCipherImplementationAES23.APP_KEY_PREF, Base64.encodeToString(encrypted, Base64.DEFAULT))
-                .apply();
+        SharedPreferences.Editor editor = prefs.edit();
+        StorageCipherImplementationAES23.putWrappedAppKey(editor, authenticatedCipher, appKey);
+        if (!editor.commit()) {
+            throw new Exception("Failed to save key material to disk");
+        }
+    }
+
+    /**
+     * True if {@code appKey} decrypts an entry of this store. Stores without a storageNamespace
+     * share one key location, so a key found there can belong to another store.
+     */
+    public static boolean decryptsOwnData(Context context, FlutterSecureStorageConfig config, byte[] appKey) {
+        SharedPreferences dataPrefs = context.getSharedPreferences(config.getEffectiveDataPrefsName(), Context.MODE_PRIVATE);
+        String keyPrefix = config.getSharedPreferencesKeyPrefix();
+        for (Map.Entry<String, ?> entry : dataPrefs.getAll().entrySet()) {
+            if (entry.getValue() instanceof String && entry.getKey().startsWith(keyPrefix + "_")
+                    && decrypts(appKey, (String) entry.getValue())) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static boolean decrypts(byte[] appKey, String value) {
+        try {
+            byte[] data = Base64.decode(value, 0);
+            Cipher cipher = Cipher.getInstance("AES/GCM/NoPadding");
+            cipher.init(Cipher.DECRYPT_MODE, new SecretKeySpec(appKey, "AES"),
+                    new GCMParameterSpec(128, data, 0, StorageCipherImplementationAES23.IV_SIZE));
+            cipher.doFinal(data, StorageCipherImplementationAES23.IV_SIZE,
+                    data.length - StorageCipherImplementationAES23.IV_SIZE);
+            return true;
+        } catch (Exception e) {
+            return false;
+        }
     }
 
     private static boolean hasAppKey(SharedPreferences prefs) {
@@ -78,7 +111,7 @@ public final class BiometricNamespaceKeyRecovery {
         SharedPreferences dataPrefs = context.getSharedPreferences(dataPrefsName, Context.MODE_PRIVATE);
         String keyPrefix = config.getSharedPreferencesKeyPrefix();
         for (Map.Entry<String, ?> entry : dataPrefs.getAll().entrySet()) {
-            if (entry.getValue() instanceof String && entry.getKey().contains(keyPrefix)) {
+            if (entry.getValue() instanceof String && entry.getKey().startsWith(keyPrefix + "_")) {
                 return true;
             }
         }

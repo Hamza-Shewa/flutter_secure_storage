@@ -14,7 +14,7 @@ A Flutter plugin to securely store sensitive data in a key-value pair format usi
 - **Secure Data Storage**: Uses Keychain for iOS/macOS, custom secure ciphers with optional biometric authentication for Android, and platform-specific secure mechanisms for Windows, Linux, and Web.
 - **Encryption**: Encrypts data before storing it using platform-specific encryption (RSA OAEP + AES-GCM on Android by default).
 - **Cross-Platform**: Works seamlessly across Android, iOS, macOS, Windows, Linux, and Web.
-- **Biometric Authentication**: Optional biometric authentication support on Android (API 23+) and iOS/macOS.
+- **Biometric Authentication**: Optional biometric authentication support on Android (API 28+) and iOS/macOS.
 - **Customizable Options**: Configure encryption algorithms, accessibility attributes, biometric requirements, and more.
 
 ## Important notice for Android
@@ -24,7 +24,7 @@ Version 10.0.0 introduces a major security update with custom cipher implementat
 - New default ciphers: RSA OAEP (key cipher) + AES-GCM (storage cipher)
 - New `AndroidOptions()` and `AndroidOptions.biometric()` constructors
 - Automatic migration from old ciphers via `migrateOnAlgorithmChange` (enabled by default)
-- Minimum Android SDK is now 23 (Android 6.0+)
+- Minimum Android SDK is 24 (Android 7.0+) since version 11
 - Enhanced biometric authentication with graceful degradation
 
 ## Important notice for Web
@@ -146,7 +146,7 @@ Version 10 introduces new cipher options and biometric support. Choose the confi
 |----------------------------------------------------------------------------------------------------------|---------------------------------------|-------------------|-------------------|------------------------------------------------------------------------------------------------------------------------------------------------------|
 | `AndroidOptions()`                                                                                       | RSA/ECB/OAEPWithSHA-256AndMGF1Padding | AES/GCM/NoPadding | No                | **Default.** Standard secure storage with RSA OAEP key wrapping. Strong authenticated encryption without biometrics. Recommended for most use cases. |
 | `AndroidOptions.biometric(enforceBiometrics: false)`                                                     | AES/GCM/NoPadding                     | AES/GCM/NoPadding | Optional          | KeyStore-based with optional biometric authentication. Gracefully degrades if biometrics unavailable.                                                |
-| `AndroidOptions.biometric(enforceBiometrics: true)`                                                      | AES/GCM/NoPadding                     | AES/GCM/NoPadding | Required          | KeyStore-based requiring biometric/PIN authentication. Throws error if device security not available. Requires API 28+ for biometric enforcement.    |
+| `AndroidOptions.biometric(enforceBiometrics: true)`                                                      | AES/GCM/NoPadding                     | AES/GCM/NoPadding | Required          | KeyStore-based requiring biometric/PIN authentication. Throws error if device security not available. Requires API 28+.    |
 | `AndroidOptions.biometric(enforceBiometrics: true, biometricType: AndroidBiometricType.strongBiometricOnly)` | AES/GCM/NoPadding                 | AES/GCM/NoPadding | Required (strong) | Same as above but restricts authentication to Class 3 (strong) biometrics only. Device credentials (PIN/pattern/password) are rejected.              |
 
 #### Custom Cipher Combinations (Advanced)
@@ -155,80 +155,42 @@ For advanced users, all combinations below are supported using the `AndroidOptio
 
 | Key Cipher Algorithm                    | Storage Cipher Algorithm | Implementation  | Biometric Support                  |
 |-----------------------------------------|--------------------------|-----------------|------------------------------------|
-| `RSA_ECB_PKCS1Padding`                  | `AES_CBC_PKCS7Padding`   | RSA-wrapped AES | No                                 |
-| `RSA_ECB_PKCS1Padding`                  | `AES_GCM_NoPadding`      | RSA-wrapped AES | No                                 |
-| `RSA_ECB_OAEPwithSHA_256andMGF1Padding` | `AES_CBC_PKCS7Padding`   | RSA-wrapped AES | No                                 |
 | `RSA_ECB_OAEPwithSHA_256andMGF1Padding` | `AES_GCM_NoPadding`      | RSA-wrapped AES | No                                 |
-| `AES_GCM_NoPadding`                     | `AES_CBC_PKCS7Padding`   | KeyStore AES    | Optional (via `enforceBiometrics`) |
 | `AES_GCM_NoPadding`                     | `AES_GCM_NoPadding`      | KeyStore AES    | Optional (via `enforceBiometrics`) |
 
 **Notes:**
 - **RSA key ciphers** wrap the AES encryption key with RSA. No biometric support.
 - **AES key cipher** stores the key directly in Android KeyStore. Supports optional biometric authentication.
 - **`enforceBiometrics` parameter** (default: `false`):
-    - `false`: Gracefully degrades if biometrics unavailable
-    - `true`: Strictly requires device security (PIN/pattern/biometric), throws exception if unavailable
+    - `false`: Stores the data without biometric protection if the device can't do the authentication that is asked for
+    - `true`: Returns an error in that case, and stores nothing
 
-#### Migration with Backup Protection
+#### Changing the encryption or biometric options
 
-When upgrading between versions that use different encryption algorithms, `flutter_secure_storage` can automatically migrate your data. To protect against data loss during migration (e.g., app crashes), enable backup protection:
+When the key algorithm changes, for example from `AndroidOptions()` to `AndroidOptions.biometric()`, existing data is migrated on the next `read`, `readAll` or `write` (`migrateOnAlgorithmChange`, on by default). All entries are re-encrypted and saved in one step after both keys are unlocked. If the user cancels a prompt or the app is stopped halfway, the data stays readable with the old key and the migration runs again on the next call.
 
-```dart
-final storage = FlutterSecureStorage(
-  aOptions: AndroidOptions(
-    migrateWithBackup: true, // Enable crash-resistant migration
-  ),
-);
-```
+A change of `enforceBiometrics` or `biometricType` is also applied on the next call. An existing key then gets the new protection, which can take two prompts: one for the old key and one for the new key.
 
-**How it works:**
+Use one set of options per store. Instances with different options on the same store migrate it back and forth. Give each its own `storageNamespace` instead, which separates the data, the keys and the settings.
 
-1. **Before migration:** Creates backup copies of encrypted data with `_BACKUP` suffix
-2. **During migration:** Tracks progress per-key using `_MIGRATED` markers
-3. **After migration:** Automatically cleans up backup and progress markers
-4. **On crash:** Resumes from last checkpoint without data loss
+`migrateWithBackup` is still accepted but no longer needed, because every migration now works as described above. Backups that an older version left behind are still restored.
 
-**When to use:**
-- Recommended for production apps storing critical data (wallet seeds, credentials, etc.)
-- Protects against data loss if migration crashes mid-process
-- Enables safe recovery to pre-migration state if needed
+#### When data is deleted (`resetOnError`)
 
-**Default behavior:**
-- `migrateWithBackup: false` (default for backward compatibility)
-- When disabled, automatic migration is turned off to prevent unsafe data loss
-- Enable this option if you want crash-resistant migrations
+With `resetOnError: true` (the default) the plugin deletes data that can never be decrypted again:
 
-**Example migration scenarios:**
-```dart
-// Migrating from old to new algorithm with backup protection
-final storage = FlutterSecureStorage(
-  aOptions: AndroidOptions(
-    migrateWithBackup: true,
-    keyCipherAlgorithm: KeyCipherAlgorithm.RSA_ECB_OAEPwithSHA_256andMGF1Padding,
-    storageCipherAlgorithm: StorageCipherAlgorithm.AES_GCM_NoPadding,
-  ),
-);
+- the whole store, when its key is lost, for example after a backup was restored on another phone;
+- a single entry, when only that entry is damaged.
 
-// Migrating to biometric storage with backup
-final storage = FlutterSecureStorage(
-  aOptions: AndroidOptions.biometric(
-    migrateWithBackup: true,
-    enforceBiometrics: false,
-  ),
-);
-```
+Temporary problems, such as a cancelled prompt, a lockout or a locked phone, always return an error and never delete anything. The same goes for errors of a biometric key that don't prove the key is lost. Call `checkUpgradeStatus()` to find out whether data was discarded.
 
-**Technical details:**
-- Backup data stored alongside original data in SharedPreferences
-- Per-key progress tracking prevents re-processing already-migrated keys
-- Idempotent: safe to run multiple times
-- Supports all migration paths (non-biometric ↔ biometric, algorithm changes)
-- Automatic cleanup after successful migration
+With `resetOnError: false` nothing is deleted and you get the error. Call `deleteAll()` to start over.
 
-### iOS
+### Android biometrics
+
 #### Biometric Authentication
 
-Flutter Secure Storage supports biometric authentication (fingerprint, face recognition, etc.) on Android API 23+.
+Flutter Secure Storage supports biometric authentication (fingerprint, face recognition, etc.) on Android 9 (API 28) and higher.
 
 ##### Required Permissions
 
@@ -236,14 +198,6 @@ To use biometric authentication, add the following permission to your `android/a
 
 ```xml
 <uses-permission android:name="android.permission.USE_BIOMETRIC"/>
-```
-
-For devices running Android 9.0 (API 28) and above, `USE_BIOMETRIC` is the recommended permission.
-
-For backward compatibility with devices running Android 6.0 - 8.1 (API 23-27), you may also need:
-
-```xml
-<uses-permission android:name="android.permission.USE_FINGERPRINT"/>
 ```
 
 ##### Using Biometric Authentication
@@ -278,7 +232,13 @@ final storage = FlutterSecureStorage(
 );
 ```
 
-**Note:** When `enforceBiometrics: true`, the app will throw an exception if the device has no PIN, pattern, password, or biometric enrolled.
+**Note:** With `enforceBiometrics: true`, reads and writes return an error if the device can't do the authentication you ask for. On Android 11+ a PIN, pattern or password is enough, unless you use `strongBiometricOnly`. On Android 9 and 10 a fingerprint or face must be enrolled.
+
+With `enforceBiometrics: false`, a store that was created without biometrics gets the protection once the user sets them up. A store that is already protected is never opened without authentication.
+
+`delete`, `deleteAll` and `containsKey` don't decrypt anything and never show a prompt, so logging out always works. (`containsKey` can show one the first time after an upgrade from version 9 with `encryptedSharedPreferences`.)
+
+**When the user adds a fingerprint or face**, Android permanently invalidates keys that only accept biometrics. That is the case with `strongBiometricOnly`, and on Android 9 and 10. The stored data is then lost: with `resetOnError: true` the store starts over empty, otherwise you get an error. Removing the screen lock has this effect on every biometric key. Don't keep the only copy of important data in such a store.
 
 **`biometricType`** controls which authentication methods satisfy the biometric prompt (only applies when using `AES_GCM_NoPadding` key cipher):
 
@@ -287,14 +247,13 @@ final storage = FlutterSecureStorage(
 | `AndroidBiometricType.biometricOrDeviceCredential` | Class 3 biometrics **or** PIN / pattern / password (default) |
 | `AndroidBiometricType.strongBiometricOnly`  | Class 3 (strong) biometrics only — credentials rejected |
 
-> **Note:** On Android 10 (API level 29) and lower, `setAllowedAuthenticators` is unavailable. Device credentials (PIN/pattern/password) are not accepted on these versions — only Class 3 (strong) biometrics work, regardless of the `biometricType` setting.
+> **Note:** On Android 10 (API 29) and lower only Class 3 (strong) biometrics are accepted, regardless of `biometricType`.
 
 ##### Requirements
 
-- **API Level**: Android 6.0 (API 23) minimum for basic encryption
-- **API Level**: Android 9.0 (API 28) minimum for enforced biometric authentication
-- **API Level**: Android 11.0 (API 30) minimum for `AndroidBiometricType.strongBiometricOnly` to be fully enforced
-- **Device Security**: Device must have a PIN, pattern, password, or biometric enrolled (when using `enforceBiometrics: true`)
+- **Encryption**: Android 7.0 (API 24)
+- **Biometric authentication**: Android 9 (API 28)
+- **PIN, pattern or password in the prompt**: Android 11 (API 30)
 - **Permissions**: `USE_BIOMETRIC` permission in AndroidManifest.xml
 
 #### Migration from Version 9.x
@@ -312,6 +271,30 @@ final storage = FlutterSecureStorage(
 ```
 
 ### macOS & iOS
+
+#### Biometrics
+
+Protect an item with `accessControlFlags`:
+
+```dart
+const storage = FlutterSecureStorage(
+  iOptions: IOSOptions(
+    accessibility: KeychainAccessibility.passcode,
+    accessControlFlags: [AccessControlFlag.biometryCurrentSet],
+  ),
+);
+```
+
+Add `NSFaceIDUsageDescription` to `ios/Runner/Info.plist`. Without it, Face ID can't be used:
+
+```xml
+<key>NSFaceIDUsageDescription</key>
+<string>Unlock your stored data</string>
+```
+
+With `biometryCurrentSet`, an item can no longer be read after the user adds or removes a finger or face. The [README of flutter_secure_storage_darwin](https://github.com/juliansteenbakker/flutter_secure_storage/tree/develop/flutter_secure_storage_darwin) describes all flags, the Secure Enclave, and which options can't be combined.
+
+#### Keychain Sharing
 
 You also need to add Keychain Sharing as capability to your macOS runner. To achieve this, please add the following in *both* your `macos/Runner/DebugProfile.entitlements` *and* `macos/Runner/Release.entitlements` for macOS or for iOS `ios/Runner/DebugProfile.entitlements` *and* `ios/Runner/Release.entitlements`.
 

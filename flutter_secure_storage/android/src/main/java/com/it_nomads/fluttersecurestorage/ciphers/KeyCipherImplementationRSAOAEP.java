@@ -16,15 +16,18 @@ import java.security.KeyPairGenerator;
 import java.security.KeyStore;
 import java.security.PrivateKey;
 import java.security.PublicKey;
+import java.security.SecureRandom;
 import java.security.cert.Certificate;
 import java.security.spec.AlgorithmParameterSpec;
 import java.security.spec.MGF1ParameterSpec;
+import java.util.Arrays;
 import java.util.Calendar;
 import java.util.Locale;
 
 import javax.crypto.Cipher;
 import javax.crypto.spec.OAEPParameterSpec;
 import javax.crypto.spec.PSource;
+import javax.crypto.spec.SecretKeySpec;
 import javax.security.auth.x500.X500Principal;
 
 class KeyCipherImplementationRSAOAEP implements KeyCipher {
@@ -38,15 +41,37 @@ class KeyCipherImplementationRSAOAEP implements KeyCipher {
     public KeyCipherImplementationRSAOAEP(Context context, FlutterSecureStorageConfig config) throws Exception {
         this.context = context;
         this.config = config;
-        keyAlias = context.getPackageName() + ".FlutterSecureStoragePluginKeyOAEP" + config.getKeyAliasSuffix();
+        keyAlias = keyAlias(context, config);
         createRSAKeysIfNeeded(context);
+    }
+
+    private static String keyAlias(Context context, FlutterSecureStorageConfig config) {
+        return context.getPackageName() + ".FlutterSecureStoragePluginKeyOAEP" + config.getKeyAliasSuffix();
+    }
+
+    /** Whether the key can unwrap what it wraps. */
+    static boolean works(Context context, FlutterSecureStorageConfig config) {
+        try {
+            KeyCipherImplementationRSAOAEP key = new KeyCipherImplementationRSAOAEP(context, config);
+            byte[] probe = new byte[16];
+            new SecureRandom().nextBytes(probe);
+            Key unwrapped = key.unwrap(key.wrap(new SecretKeySpec(probe, "AES")), "AES");
+            return Arrays.equals(probe, unwrapped.getEncoded());
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
+    /** Deletes the key without first creating one, as the constructor would. */
+    static void deleteKey(Context context, FlutterSecureStorageConfig config) throws Exception {
+        KeyStore ks = KeyStore.getInstance(KEYSTORE_PROVIDER_ANDROID);
+        ks.load(null);
+        ks.deleteEntry(keyAlias(context, config));
     }
 
     @Override
     public void deleteKey() throws Exception {
-        KeyStore ks = KeyStore.getInstance(KEYSTORE_PROVIDER_ANDROID);
-        ks.load(null);
-        ks.deleteEntry(keyAlias);
+        deleteKey(context, config);
     }
 
     @Override

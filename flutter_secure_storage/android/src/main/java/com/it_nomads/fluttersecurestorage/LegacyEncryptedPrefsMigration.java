@@ -138,6 +138,60 @@ final class LegacyEncryptedPrefsMigration {
         }
     }
 
+    /** Whether opening the store would copy ESP data into it. */
+    static boolean isPending(@NonNull FlutterSecureStorageConfig config,
+                             @NonNull SharedPreferences dataPrefs,
+                             @NonNull NamespacedConfigSource configSource) {
+        String mode = config.getLegacyEncryptedPrefsRecovery();
+        return hasKeysets(dataPrefs)
+                && !FlutterSecureStorageConfig.LEGACY_ESP_RECOVERY_OFF.equals(mode)
+                && !configSource.getBoolean(MIGRATED_FLAG, false)
+                && !(FlutterSecureStorageConfig.LEGACY_ESP_RECOVERY_EMPTY_STORE_ONLY.equals(mode)
+                        && hasCurrentEntries(dataPrefs, config.getSharedPreferencesKeyPrefix()));
+    }
+
+    /**
+     * Deletes this store's ESP entry for {@code key}, or all of its ESP entries if that is null.
+     * Otherwise a later migration would bring back values the app has deleted.
+     */
+    static void deleteEntries(@NonNull Context context,
+                              @NonNull FlutterSecureStorageConfig config,
+                              @NonNull SharedPreferences dataPrefs,
+                              @Nullable String key) throws Exception {
+        if (!hasKeysets(dataPrefs) || !masterKeyExists()) {
+            return; // Nothing there, or nothing that can ever be decrypted again.
+        }
+        String fileName = config.getEffectiveDataPrefsName();
+        Map<String, LegacyEntry> legacy;
+        try {
+            legacy = readLegacyEntries(dataPrefs, fileName,
+                    config.getSharedPreferencesKeyPrefix(), openKeyDaead(context, fileName),
+                    openValueAead(context, fileName));
+        } catch (Exception e) {
+            // Damaged keysets would make every later delete fail too, so this is not an error.
+            Log.w(TAG, "Could not read the legacy EncryptedSharedPreferences data to delete it", e);
+            if (key == null) {
+                markMigrated(new NamespacedConfigSource(context, fileName)); // Never bring it back.
+            }
+            return;
+        }
+        deleteEntries(dataPrefs, legacy, key);
+    }
+
+    static void deleteEntries(@NonNull SharedPreferences dataPrefs,
+                              @NonNull Map<String, LegacyEntry> legacy,
+                              @Nullable String key) throws Exception {
+        SharedPreferences.Editor editor = dataPrefs.edit();
+        for (Map.Entry<String, LegacyEntry> entry : legacy.entrySet()) {
+            if (key == null || key.equals(entry.getKey())) {
+                editor.remove(entry.getValue().storedKey);
+            }
+        }
+        if (!editor.commit()) {
+            throw new Exception("Failed to delete legacy entries from disk");
+        }
+    }
+
     /** Whether the data prefs still hold the ESP keysets. */
     static boolean hasKeysets(@NonNull SharedPreferences dataPrefs) {
         return dataPrefs.contains(KEY_KEYSET_ALIAS) || dataPrefs.contains(VALUE_KEYSET_ALIAS);
@@ -146,7 +200,7 @@ final class LegacyEncryptedPrefsMigration {
     /** Whether current storage already holds data under {@code keyPrefix}. */
     static boolean hasCurrentEntries(@NonNull SharedPreferences dataPrefs, @NonNull String keyPrefix) {
         for (String key : dataPrefs.getAll().keySet()) {
-            if (key.contains(keyPrefix)) {
+            if (key.startsWith(keyPrefix + "_")) {
                 return true;
             }
         }
@@ -154,7 +208,7 @@ final class LegacyEncryptedPrefsMigration {
     }
 
     /**
-     * Decrypts every ESP string entry whose plain key contains {@code keyPrefix}, keyed by
+     * Decrypts every ESP string entry whose plain key starts with {@code keyPrefix}, keyed by
      * that plain key. Entries that aren't ESP-encoded (current-format data, markers) are
      * skipped rather than failing the whole read.
      */
@@ -172,7 +226,7 @@ final class LegacyEncryptedPrefsMigration {
             if (!(entry.getValue() instanceof String)
                     || KEY_KEYSET_ALIAS.equals(storedKey)
                     || VALUE_KEYSET_ALIAS.equals(storedKey)
-                    || storedKey.contains(keyPrefix)) {
+                    || storedKey.startsWith(keyPrefix + "_")) {
                 continue;
             }
 
@@ -188,7 +242,7 @@ final class LegacyEncryptedPrefsMigration {
                 continue; // not an ESP entry
             }
 
-            if (!plainKey.contains(keyPrefix)) {
+            if (!plainKey.startsWith(keyPrefix + "_")) {
                 continue;
             }
             String value = decodeString(plainValue);
