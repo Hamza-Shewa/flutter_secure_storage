@@ -134,6 +134,10 @@ class AndroidOptions extends Options {
   /// fatal errors regarding an unknown key however keep in mind that it will
   /// PERMANENTLY erase the data when an error occurs.
   ///
+  /// If the new key can't be used either, the call throws a
+  /// `PlatformException` whose message starts with `STORAGE_RESET_FAILED`.
+  /// The data is gone by then.
+  ///
   /// Defaults to true.
   final bool _resetOnError;
 
