@@ -217,7 +217,7 @@ public class FlutterSecureStorage {
                             public void onError(Exception recoveryError) {
                                 callback.onError(recoveryError);
                             }
-                        }, e, "Biometric key decrypt failed after successful authentication");
+                        }, e, "Biometric key decrypt failed after successful authentication", false);
                     }
                 }
 
@@ -363,12 +363,18 @@ public class FlutterSecureStorage {
     }
 
     private void initializeStorageCipher(NamespacedConfigSource configSource, SecurePreferencesCallback<Void> callback) {
+        initializeStorageCipher(configSource, callback, false);
+    }
+
+    /** @param afterReset true when the store was just wiped by {@link #deleteAllDataAndKeys} */
+    private void initializeStorageCipher(NamespacedConfigSource configSource, SecurePreferencesCallback<Void> callback,
+                                         boolean afterReset) {
         try {
             storageCipherFactory = new StorageCipherFactory(configSource, config.getPrefOptionKeyCipherAlgorithm(), config.getPrefOptionStorageCipherAlgorithm(), config);
 
             if (storageCipherFactory.requiresReEncryption()) {
                 Log.w(TAG, "Algorithm changed detected.");
-                handleKeyMismatch(configSource, callback, null, "Algorithm changed detected");
+                handleKeyMismatch(configSource, callback, null, "Algorithm changed detected", afterReset);
                 return;
             }
 
@@ -421,7 +427,7 @@ public class FlutterSecureStorage {
                         // same way a synchronous key mismatch does, instead of leaving the store
                         // permanently broken.
                         handleKeyMismatch(configSource, callback, new Exception(e),
-                                "Biometric key decrypt failed after successful authentication");
+                                "Biometric key decrypt failed after successful authentication", afterReset);
                     }
                 }
 
@@ -432,13 +438,13 @@ public class FlutterSecureStorage {
             });
         } catch (javax.crypto.BadPaddingException e) {
             // Wrong key/padding for cipher, typically after algorithm change
-            handleKeyMismatch(configSource, callback, e, "Bad padding, wrong key for cipher algorithm");
+            handleKeyMismatch(configSource, callback, e, "Bad padding, wrong key for cipher algorithm", afterReset);
         } catch (java.security.InvalidKeyException e) {
             // Key type doesn't match cipher requirements, typically after algorithm change
-            handleKeyMismatch(configSource, callback, e, "Invalid key, key type incompatible with cipher");
+            handleKeyMismatch(configSource, callback, e, "Invalid key, key type incompatible with cipher", afterReset);
         } catch (javax.crypto.IllegalBlockSizeException e) {
             // Wrong cipher mode or block size, typically after algorithm change
-            handleKeyMismatch(configSource, callback, e, "Illegal block size, wrong cipher configuration");
+            handleKeyMismatch(configSource, callback, e, "Illegal block size, wrong cipher configuration", afterReset);
         } catch (java.security.NoSuchAlgorithmException e) {
             // Algorithm not available on this device, cannot recover
             Log.e(TAG, "Cryptographic algorithm not available on this device", e);
@@ -1024,10 +1030,19 @@ public class FlutterSecureStorage {
      * @param callback Callback to notify of success/failure
      * @param exception The original exception (BadPaddingException, InvalidKeyException, etc.)
      * @param errorType Human-readable description of the error type
+     * @param afterReset Whether this happened right after a reset. The new key can fail like the old
+     *                   one (a locked Keystore, #1282); resetting again would recurse until the
+     *                   process dies, and there is no data left to migrate.
      */
     private void handleKeyMismatch(NamespacedConfigSource configSource, SecurePreferencesCallback<Void> callback,
-                                   Exception exception, String errorType) {
+                                   Exception exception, String errorType, boolean afterReset) {
         Log.e(TAG, "Key mismatch detected during cipher initialization: " + errorType, exception);
+        if (afterReset) {
+            callback.onError(new Exception(
+                    "STORAGE_RESET_FAILED: All data was deleted, but the new key can't be used either (" + errorType + ").",
+                    exception));
+            return;
+        }
         Log.e(TAG, "This typically occurs after an algorithm change.");
         Log.e(TAG, "Stored key cannot be decrypted with current algorithm.");
 
@@ -1134,7 +1149,7 @@ public class FlutterSecureStorage {
             Log.w(TAG, "All data deleted. Reinitializing with new algorithm...");
 
             // Retry initialization with clean state
-            initializeStorageCipher(configSource, callback);
+            initializeStorageCipher(configSource, callback, true);
         } catch (Exception cleanupError) {
             Log.e(TAG, "Failed to clean up after key mismatch", cleanupError);
             callback.onError(cleanupError);
