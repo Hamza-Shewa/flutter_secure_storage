@@ -461,6 +461,25 @@ public class KeyRecoveryTest {
         assertTrue(FakeAndroidKeyStore.onlyAesSpec().isUserAuthenticationRequired());
     }
 
+    // ---- Writing ----
+
+    @Test
+    public void writeThatDoesNotReachTheDisk_fails() {
+        store.write(options(), "token", "old");
+        SharedPreferences data = store.data();
+        ReflectionHelpers.setField(store.storage, "preferences", StoreMigrationTest.withFailingCommit(data));
+
+        StoreHarness.Outcome<Void> outcome = new StoreHarness.Outcome<>();
+        store.storage.write(PREFIX + "_token", "new", outcome);
+        outcome.failure();
+        StoreHarness.Outcome<Void> added = new StoreHarness.Outcome<>();
+        store.storage.write(PREFIX + "_added", "new", added);
+        added.failure();
+
+        assertEquals("old", store.read(options(), "token"));
+        assertFalse(data.contains(PREFIX + "_added"));
+    }
+
     // ---- A reset that doesn't help ----
 
     @Test

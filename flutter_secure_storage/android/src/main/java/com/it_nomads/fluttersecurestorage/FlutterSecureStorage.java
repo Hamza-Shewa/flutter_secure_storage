@@ -119,7 +119,15 @@ public class FlutterSecureStorage {
 
     public void write(String key, String value, SecurePreferencesCallback<Void> callback) {
         withStorageCipher(step(callback, cipher -> {
-            preferences.edit().putString(key, StoreMigration.encode(cipher, value)).apply();
+            String encoded = StoreMigration.encode(cipher, value);
+            String previous = preferences.getString(key, null);
+            try {
+                StoreMigration.commit(preferences.edit().putString(key, encoded));
+            } catch (Exception e) {
+                // A failed commit still changes the value in memory. Null removes it.
+                preferences.edit().putString(key, previous).apply();
+                throw e;
+            }
             callback.onSuccess(null);
         }));
     }
