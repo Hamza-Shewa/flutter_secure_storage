@@ -20,6 +20,9 @@ final class OperationQueue {
     interface Operation {
         /** Starts the operation. {@code done} must run when it has finished. */
         void start(Runnable done);
+
+        /** Called instead of {@link #start} when {@code mayPrompt} threw. */
+        void fail(Throwable e);
     }
 
     private static final class Entry {
@@ -28,6 +31,7 @@ final class OperationQueue {
         final Operation operation;
         boolean started;
         boolean prompting;
+        Throwable failure;
 
         Entry(Object store, BooleanSupplier mayPrompt, Operation operation) {
             this.store = store;
@@ -67,6 +71,11 @@ final class OperationQueue {
 
     private void start(Entry entry) {
         entry.started = true;
+        if (entry.failure != null) {
+            entries.remove(entry);
+            entry.operation.fail(entry.failure);
+            return;
+        }
         AtomicBoolean finished = new AtomicBoolean(false);
         entry.operation.start(() -> {
             if (finished.compareAndSet(false, true)) {
@@ -80,9 +89,15 @@ final class OperationQueue {
         Set<Object> busyStores = new HashSet<>();
         boolean promptTaken = false;
         for (Entry entry : entries) {
-            if (!entry.started) {
-                entry.prompting = entry.mayPrompt.getAsBoolean();
-                if (!busyStores.contains(entry.store) && !(entry.prompting && promptTaken)) {
+            if (!entry.started && !busyStores.contains(entry.store)) {
+                try {
+                    entry.prompting = entry.mayPrompt.getAsBoolean();
+                } catch (Throwable e) {
+                    // The store can't even be looked at. That is this operation's outcome only.
+                    entry.failure = e;
+                    return entry;
+                }
+                if (!(entry.prompting && promptTaken)) {
                     return entry;
                 }
             }
