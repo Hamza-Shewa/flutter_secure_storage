@@ -18,6 +18,10 @@ Ensure the required C++ ATL libraries are installed alongside Visual Studio Buil
 
 Refer to the main [flutter_secure_storage README](../README.md) for common usage instructions.
 
+## Data that can't be decrypted
+
+Windows ties the encryption key to the user account. If reads keep failing because the key no longer works, for example after a profile was copied to another PC, call `deleteAll()` to start over. Nothing is deleted before that.
+
 ## License
 
 This project is licensed under the BSD 3 License. See the [LICENSE](../LICENSE) file for details.
