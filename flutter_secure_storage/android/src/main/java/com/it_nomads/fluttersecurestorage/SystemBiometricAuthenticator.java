@@ -15,9 +15,13 @@ import javax.crypto.Cipher;
 /** The framework's BiometricPrompt. */
 final class SystemBiometricAuthenticator implements BiometricAuthenticator {
 
+    /** {@code BiometricPrompt.BIOMETRIC_ERROR_CANCELED}. */
+    private static final int ERROR_CANCELED = 5;
+
     private final Context context;
     private final Executor executor;
     private CancellationSignal cancellation;
+    private BiometricPromptOutcome<Cipher> latest;
 
     /** @param executor runs the callbacks; must be the thread that runs the storage operations. */
     SystemBiometricAuthenticator(Context context, Executor executor) {
@@ -52,6 +56,7 @@ final class SystemBiometricAuthenticator implements BiometricAuthenticator {
         }
 
         cancellation = new CancellationSignal();
+        latest = outcome;
         builder.build().authenticate(new BiometricPrompt.CryptoObject(cipher), cancellation, executor,
                 new BiometricPrompt.AuthenticationCallback() {
                     @Override
@@ -68,9 +73,12 @@ final class SystemBiometricAuthenticator implements BiometricAuthenticator {
 
     @Override
     public void cancel() {
-        if (cancellation != null) {
+        // Android 9 and 10 cancel whichever prompt is open, so not when ours has already ended:
+        // it could be the one of another engine.
+        if (latest != null && !latest.isCompleted()) {
             cancellation.cancel();
-            cancellation = null;
+            // Don't rely on the system to report it, the operations of other engines are waiting.
+            latest.failed(ERROR_CANCELED, "The prompt was dismissed because the app closed");
         }
     }
 }

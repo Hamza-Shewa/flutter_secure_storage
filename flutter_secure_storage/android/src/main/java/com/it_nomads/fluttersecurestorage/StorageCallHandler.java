@@ -10,22 +10,31 @@ import java.util.Map;
 import io.flutter.plugin.common.MethodCall;
 import io.flutter.plugin.common.MethodChannel.Result;
 
-/** Runs method calls against the stores they name. Use it from the worker thread only. */
+/**
+ * Runs the method calls of one Flutter engine against the stores they name. Use it from the
+ * worker thread only.
+ *
+ * <p>Every engine has its own store objects, because they hold its unlocked ciphers and show its
+ * prompts. They notice what another engine changed when they are opened for the next call, which is
+ * safe because the shared queue never runs two operations on one store at a time.
+ */
 final class StorageCallHandler {
 
     private final Context context;
     private final BiometricAuthenticator authenticator;
-    private final OperationQueue queue = new OperationQueue();
+    private final OperationQueue queue;
     private final Map<String, FlutterSecureStorage> stores = new HashMap<>();
 
-    StorageCallHandler(Context context, BiometricAuthenticator authenticator) {
+    /** @param queue shared by all handlers in the process */
+    StorageCallHandler(Context context, BiometricAuthenticator authenticator, OperationQueue queue) {
         this.context = context;
         this.authenticator = authenticator;
+        this.queue = queue;
     }
 
-    /** Dismisses an open prompt and drops the calls waiting behind it. */
+    /** Dismisses this engine's open prompt and drops its calls that would show another one. */
     void close() {
-        queue.clear();
+        queue.abandon(this);
         authenticator.cancel();
     }
 
@@ -56,14 +65,14 @@ final class StorageCallHandler {
                         enqueue(config, false, reply, () -> delete(call.method, arguments, config, reply));
                 case "checkUpgradeStatus" ->
                         enqueue(config, false, reply, () -> reply.success(UpgradeInspector.inspect(context, config)));
-                default -> result.notImplemented();
+                default -> reply.notImplemented();
             }
         });
     }
 
     private void enqueue(FlutterSecureStorageConfig config, boolean unlocks, Reply reply, Action action) {
         // Per data file: stores that differ only in key prefix migrate the same file.
-        queue.submit(config.getEffectiveDataPrefsName(),
+        queue.submit(this, config.getEffectiveDataPrefsName(),
                 () -> unlocks && FlutterSecureStorage.mayPrompt(context, config),
                 new OperationQueue.Operation() {
                     @Override
@@ -75,6 +84,11 @@ final class StorageCallHandler {
                     @Override
                     public void fail(Throwable e) {
                         StorageCallHandler.fail(reply, e);
+                    }
+
+                    @Override
+                    public void abandon() {
+                        reply.take();
                     }
                 });
     }
@@ -149,21 +163,41 @@ final class StorageCallHandler {
 
     /** Answers a call and then lets the next one start. */
     private static final class Reply {
-        private final Result result;
+        private Result result;
         private Runnable done = () -> {};
 
         Reply(Result result) {
             this.result = result;
         }
 
+        /**
+         * The result, once. The system and the shared queue can keep this object for longer than
+         * the engine lives, and the result references the engine.
+         */
+        private Result take() {
+            Result taken = result;
+            result = null;
+            return taken;
+        }
+
         void success(Object value) {
-            result.success(value);
+            Result answered = take();
+            if (answered != null) {
+                answered.success(value);
+            }
             done.run();
         }
 
         void error(String code, String message, Object details) {
-            result.error(code, message, details);
+            Result answered = take();
+            if (answered != null) {
+                answered.error(code, message, details);
+            }
             done.run();
+        }
+
+        void notImplemented() {
+            take().notImplemented();
         }
 
         void failure(Throwable e) {
