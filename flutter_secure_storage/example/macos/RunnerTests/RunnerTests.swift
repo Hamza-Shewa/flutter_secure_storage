@@ -262,6 +262,17 @@ private final class FakeKeychain: KeychainClient {
         return key
     }
 
+    /// False makes every decryption fail although the key is there, like a key that can't be used yet.
+    var canDecrypt = true
+
+    func decrypt(_ data: Data, with privateKey: SecKey) throws -> Data {
+        guard canDecrypt else { throw OSSecError(status: errSecDecode, message: "key not usable") }
+        guard let plaintext = SecKeyCreateDecryptedData(
+            privateKey, .eciesEncryptionCofactorX963SHA256AESGCM, data as CFData, nil
+        ) as Data? else { throw OSSecError(status: errSecDecode, message: "wrong key") }
+        return plaintext
+    }
+
     // MARK: Matching
 
     private func isKeyQuery(_ query: [CFString: Any]) -> Bool {
@@ -870,6 +881,20 @@ class KeychainStorageTests: XCTestCase {
         XCTAssertEqual(keychain.items.count, 1)
         XCTAssertTrue(EnclaveEnvelope.matches(try XCTUnwrap(keychain.item("key")).data))
         assertProtected(keychain.item("key"), by: .userPresence)
+    }
+
+    func testPlainValueNextToAnOldWrappedKeyIsRead() throws {
+        // An old version wrote with the enclave, and later without it, which left the wrapped key.
+        try storeInOldEnclaveFormat("old")
+        for plain in ["plain", "", "a plain value that is longer than a nonce and a tag"] {
+            keychain.items[0].data = Data(plain.utf8)
+
+            assertReads(params(enclave: true), plain)
+            XCTAssertEqual(storage.readAll(params: params(nil, enclave: true)).value as? [String: String], ["key": plain])
+        }
+
+        keychain.keys = []
+        assertReads(params(enclave: true), "a plain value that is longer than a nonce and a tag")
     }
 
     func testEnclaveItemReadWithoutTheOptionIsAnError() {

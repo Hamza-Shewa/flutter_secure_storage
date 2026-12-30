@@ -561,7 +561,13 @@ class FlutterSecureStorage {
             plaintext = try decrypt(envelope.sealed, wrappedKey: envelope.wrappedKey, itemGroup: item.accessGroup, params: params)
         } else if let wrappedKey = try findItem(account: wrappedKeyName(for: account), params: params) {
             // Written by 0.4.3 or older: the wrapped key is in a companion item.
-            plaintext = try decrypt(item.data, wrappedKey: wrappedKey.data, itemGroup: item.accessGroup, params: params)
+            do {
+                plaintext = try decrypt(item.data, wrappedKey: wrappedKey.data, itemGroup: item.accessGroup, params: params)
+            } catch let error as OSSecError where error.status == errSecDecode && String(data: item.data, encoding: .utf8) != nil {
+                // Those versions left the wrapped key behind when the value was overwritten without
+                // the Secure Enclave. Ciphertext is random, so readable text is that plain value.
+                plaintext = item.data
+            }
         } else {
             // Written without the Secure Enclave. The next write upgrades it.
             plaintext = item.data
