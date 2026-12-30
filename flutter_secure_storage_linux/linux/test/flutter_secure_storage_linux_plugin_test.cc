@@ -383,6 +383,31 @@ TEST_F(SchemaMigrationTest, WriteKeepsLegacyDataItWasMergedWith) {
             "{\"new\":\"2\",\"old\":\"1\"}");
 }
 
+TEST_F(SchemaMigrationTest, MalformedDataIsReportedAndNeverOverwritten) {
+  for (const char* malformed : {"{\"token\":\"s3cret", "[\"s3cret\"]"}) {
+    storeRaw(current_->getSchemaName(), kAccount, malformed);
+
+    EXPECT_EQ(errorCodeOf([&] { current_->readFromKeyring(); }),
+              "StorageError");
+    EXPECT_EQ(errorCodeOf([&] { current_->addItem("k", "v"); }),
+              "StorageError");
+    EXPECT_EQ(errorCodeOf([&] { current_->deleteItem("token"); }),
+              "StorageError");
+    EXPECT_EQ(lookupRaw(current_->getSchemaName(), kAccount), malformed);
+
+    // The message reaches logs and Dart, so it must not quote the data.
+    try {
+      current_->readFromKeyring();
+    } catch (const std::exception& e) {
+      EXPECT_EQ(std::string(e.what()).find("s3cret"), std::string::npos);
+    }
+  }
+
+  // An explicit deleteAll is the way out.
+  current_->deleteKeyring();
+  EXPECT_TRUE(current_->readFromKeyring().empty());
+}
+
 // Items in a locked collection that is not the default one. Locks the default
 // collection and leaves it locked, so it only runs when asked to, on an
 // isolated keyring where no unlock prompt can be answered.
