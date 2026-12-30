@@ -17,6 +17,7 @@ import org.junit.runner.RunWith;
 import org.robolectric.RobolectricTestRunner;
 import org.robolectric.annotation.Config;
 
+import java.io.File;
 import java.security.InvalidKeyException;
 import java.security.KeyStoreException;
 import java.util.HashMap;
@@ -229,5 +230,35 @@ public class StorageCallHandlerTest {
 
         call("deleteAll", other).get();
         assertEquals(0, waiting.replies);
+    }
+
+    // A shared preferences name with a path separator is refused by Android.
+    private static final Map<String, Object> UNUSABLE = options("storageNamespace", "user" + File.separator + "123");
+
+    @Test
+    public void storeThatCannotBeOpened_failsOnlyItsOwnCalls() {
+        for (String method : new String[] {"write", "read", "delete"}) {
+            Answer failed = call(method, UNUSABLE, "k", "1");
+            assertEquals(1, failed.replies);
+            assertTrue(failed.error, failed.error.contains("path separator"));
+
+            call("write", options(), "token", method).get();
+            assertEquals(method, call("read", options(), "token", null).get());
+            assertEquals(1, failed.replies);
+        }
+    }
+
+    @Test
+    public void storeThatCannotBeOpened_doesNotDisturbTheOperationBeforeIt() {
+        store.prompt.holdNext();
+        Answer open = call("write", biometric(), "k", "1");
+        Answer failed = call("write", UNUSABLE, "k", "1");
+        Answer after = call("read", biometric(), "k", null);
+        store.prompt.finishHeld();
+
+        open.get();
+        assertEquals(1, failed.replies);
+        assertTrue(failed.error, failed.error.contains("path separator"));
+        assertEquals("1", after.get());
     }
 }

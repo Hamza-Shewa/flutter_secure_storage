@@ -31,7 +31,7 @@ final class StorageCallHandler {
 
     @SuppressWarnings("unchecked")
     void handle(MethodCall call, Result result) {
-        Reply reply = new Reply(result, () -> {});
+        Reply reply = new Reply(result);
         attempt(reply, () -> {
             if (call.arguments == null) {
                 throw new IllegalArgumentException("Method call arguments are null");
@@ -51,27 +51,31 @@ final class StorageCallHandler {
                         reply.success(FlutterSecureStorage.isBiometricAvailable(context, config));
                 case "isDeviceSecure" -> reply.success(FlutterSecureStorage.isDeviceSecure(context));
                 case "read", "readAll", "write", "containsKey" ->
-                        enqueue(config, true, result, queued -> openAndRun(call.method, arguments, config, queued));
+                        enqueue(config, true, reply, () -> openAndRun(call.method, arguments, config, reply));
                 case "delete", "deleteAll" ->
-                        enqueue(config, false, result, queued -> delete(call.method, arguments, config, queued));
+                        enqueue(config, false, reply, () -> delete(call.method, arguments, config, reply));
                 case "checkUpgradeStatus" ->
-                        enqueue(config, false, result, queued -> queued.success(UpgradeInspector.inspect(context, config)));
+                        enqueue(config, false, reply, () -> reply.success(UpgradeInspector.inspect(context, config)));
                 default -> result.notImplemented();
             }
         });
     }
 
-    private interface Operation {
-        void run(Reply reply) throws Exception;
-    }
-
-    private void enqueue(FlutterSecureStorageConfig config, boolean unlocks, Result result, Operation operation) {
+    private void enqueue(FlutterSecureStorageConfig config, boolean unlocks, Reply reply, Action action) {
         // Per data file: stores that differ only in key prefix migrate the same file.
         queue.submit(config.getEffectiveDataPrefsName(),
                 () -> unlocks && FlutterSecureStorage.mayPrompt(context, config),
-                done -> {
-                    Reply reply = new Reply(result, done);
-                    attempt(reply, () -> operation.run(reply));
+                new OperationQueue.Operation() {
+                    @Override
+                    public void start(Runnable done) {
+                        reply.done = done;
+                        attempt(reply, action);
+                    }
+
+                    @Override
+                    public void fail(Throwable e) {
+                        StorageCallHandler.fail(reply, e);
+                    }
                 });
     }
 
@@ -146,11 +150,10 @@ final class StorageCallHandler {
     /** Answers a call and then lets the next one start. */
     private static final class Reply {
         private final Result result;
-        private final Runnable done;
+        private Runnable done = () -> {};
 
-        Reply(Result result, Runnable done) {
+        Reply(Result result) {
             this.result = result;
-            this.done = done;
         }
 
         void success(Object value) {
@@ -195,11 +198,15 @@ final class StorageCallHandler {
         try {
             action.run();
         } catch (Throwable e) {
-            if (e instanceof VirtualMachineError) {
-                throw (VirtualMachineError) e;
-            }
-            reply.failure(e);
+            fail(reply, e);
         }
+    }
+
+    private static void fail(Reply reply, Throwable e) {
+        if (e instanceof VirtualMachineError) {
+            throw (VirtualMachineError) e;
+        }
+        reply.failure(e);
     }
 
     private abstract static class Continuation<T> implements SecurePreferencesCallback<T> {
