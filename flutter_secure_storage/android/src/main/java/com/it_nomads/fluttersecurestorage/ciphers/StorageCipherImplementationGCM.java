@@ -21,7 +21,7 @@ public class StorageCipherImplementationGCM implements StorageCipher {
     private static final String TAG = "StorageCipherGCM";
     private static final int keySize = 16;
     private static final int AUTHENTICATION_TAG_SIZE = 128;
-    private static final String KEY_ALGORITHM = "AES";
+    static final String KEY_ALGORITHM = "AES";
     private static final String SHARED_PREFERENCES_KEY = "AESVGhpcyBpcyB0aGUga2V5IGZvciBhIHNlY3VyZSBzdG9yYWdlIEFFUyBLZXkK";
     static final String WRAPPED_KEY_PREF = SHARED_PREFERENCES_KEY;
     private final String keyStoragePrefsName;

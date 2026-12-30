@@ -2,28 +2,28 @@ package com.it_nomads.fluttersecurestorage;
 
 import android.content.Context;
 import android.content.SharedPreferences;
-import android.util.Base64;
-import android.util.Log;
 
 import java.security.KeyStore;
 
+import com.it_nomads.fluttersecurestorage.ciphers.ExistingDataKeys;
 import com.it_nomads.fluttersecurestorage.ciphers.KeyCipherAlgorithm;
+import com.it_nomads.fluttersecurestorage.ciphers.KeyCipherImplementationAES23;
 import com.it_nomads.fluttersecurestorage.ciphers.StorageCipher;
 import com.it_nomads.fluttersecurestorage.ciphers.StorageCipherAlgorithm;
 import com.it_nomads.fluttersecurestorage.ciphers.StorageCipherFactory;
 
+import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 
 /**
  * Reports whether data written by an older plugin version is still readable, so
  * an app can warn its users before the next access discards it. Read-only: it
- * checks that key material exists before building any cipher, since the cipher
- * constructors create keys when they find none.
+ * uses {@link ExistingDataKeys}, since the other ciphers create keys when they
+ * find none.
  */
 public final class UpgradeInspector {
-
-    private static final String TAG = "UpgradeInspector";
 
     // Mirrors SecureStorageUpgradeState on the Dart side.
     static final String STATE_OK = "ok";
@@ -48,8 +48,6 @@ public final class UpgradeInspector {
     private static final String TINK_VALUE_KEYSET =
             "__androidx_security_crypto_encrypted_prefs_value_keyset__";
     private static final String ALGORITHM_MARKER_PREFIX = "FlutterSecureSAlgorithm";
-    // The prefs key StorageCipherImplementationGCM stores the wrapped AES key under.
-    private static final String GCM_WRAPPED_KEY = "AESVGhpcyBpcyB0aGUga2V5IGZvciBhIHNlY3VyZSBzdG9yYWdlIEFFUyBLZXkK";
 
     // Records a past wipe. Kept in the config prefs, which the delete paths
     // don't clear, so it outlives the data it describes.
@@ -86,106 +84,137 @@ public final class UpgradeInspector {
         );
 
         String keyPrefix = config.getSharedPreferencesKeyPrefix();
-        int entryCount = 0;
-        String sampleValue = null;
+        List<String> values = new ArrayList<>();
         for (Map.Entry<String, ?> entry : dataPrefs.getAll().entrySet()) {
             String key = entry.getKey();
-            if (!(entry.getValue() instanceof String) || !key.startsWith(keyPrefix + "_") || key.endsWith(BACKUP_SUFFIX)) {
-                continue;
-            }
-            entryCount++;
-            if (sampleValue == null) {
-                sampleValue = (String) entry.getValue();
+            if (entry.getValue() instanceof String && key.startsWith(keyPrefix + "_") && !key.endsWith(BACKUP_SUFFIX)) {
+                values.add((String) entry.getValue());
             }
         }
 
-        if (entryCount == 0) {
-            int tinkEntries = countEncryptedSharedPreferencesEntries(dataPrefs);
-            if (tinkEntries > 0) {
-                // v11 can't read the Tink store, but it also doesn't delete it,
-                // so a downgrade to v10 can still migrate the data.
-                return status(STATE_LEGACY_DATA_UNREADABLE, REASON_LEGACY_BACKEND_PRESENT,
-                        tinkEntries, false,
-                        "Data is in the EncryptedSharedPreferences (Tink) store, whose backend "
-                                + "v11 removed. Upgrading to v10 before v11 would have migrated it.");
-            }
-            return status(STATE_OK, REASON_NONE, 0, false, "No stored data.");
+        if (values.isEmpty()) {
+            return inspectEncryptedSharedPreferences(context, config, dataPrefs, configSource);
         }
+        int entryCount = values.size();
 
         String[] savedAlgorithms = StoreMigration.savedAlgorithms(dataPrefs, configSource);
+        if (savedAlgorithms[0] == null || savedAlgorithms[1] == null) {
+            savedAlgorithms = StorageCipherFactory.readLegacyMarkers(dataPrefs);
+        }
         String savedKeyAlgorithm = savedAlgorithms[0];
         String savedStorageAlgorithm = savedAlgorithms[1];
+        boolean hasMarkers = savedKeyAlgorithm != null && savedStorageAlgorithm != null;
 
-        if (savedKeyAlgorithm == null || savedStorageAlgorithm == null) {
-            return unreadable(config, REASON_MISSING_ALGORITHM_MARKERS, entryCount,
-                    "Data carries no algorithm markers, so it was written by v9 or earlier. "
-                            + "Upgrading to v10 before v11 would have migrated it.");
+        // Whatever the markers say: older versions could leave them missing or wrong.
+        ExistingDataKeys keys = ExistingDataKeys.load(context, config);
+        int readable = countReadable(keys, values);
+        if (readable == entryCount) {
+            if (countReadable(ExistingDataKeys.loadOwn(context, config), values) < entryCount) {
+                return status(STATE_OK, REASON_PENDING_NAMESPACE_RECOVERY, entryCount, false,
+                        "Key material is at the pre-namespace-switch location; the next "
+                                + "initialize() call will relocate it automatically.");
+            }
+            boolean willDelete = willDeleteOnAlgorithmChange(context, config, dataPrefs, configSource);
+            return status(STATE_OK, REASON_NONE, entryCount, willDelete, willDelete
+                    ? "Stored data is readable, but migrateOnAlgorithmChange=false deletes it because the algorithm changed."
+                    : "Stored data is readable.");
         }
 
-        if (KeyCipherAlgorithm.isRemoved(savedKeyAlgorithm)
-                || StorageCipherAlgorithm.isRemoved(savedStorageAlgorithm)) {
-            return unreadable(config, REASON_REMOVED_CIPHER, entryCount,
-                    "Data was encrypted with " + savedKeyAlgorithm + "/" + savedStorageAlgorithm
-                            + ", removed in v11. Upgrading to v10 before v11 would have migrated it.");
-        }
-
-        KeyCipherAlgorithm keyAlgorithm;
-        try {
-            keyAlgorithm = KeyCipherAlgorithm.fromString(savedKeyAlgorithm);
-            StorageCipherAlgorithm.fromString(savedStorageAlgorithm);
-        } catch (IllegalArgumentException e) {
-            return unreadable(config, REASON_REMOVED_CIPHER, entryCount,
-                    "Data was encrypted with unrecognised algorithm markers "
-                            + savedKeyAlgorithm + "/" + savedStorageAlgorithm + ".");
-        }
-
-        if (keyAlgorithm == KeyCipherAlgorithm.AES_GCM_NoPadding) {
+        boolean isBiometric = StoreMigration.parse(savedKeyAlgorithm) == KeyCipherAlgorithm.AES_GCM_NoPadding;
+        if (isBiometric || (readable == 0 && new KeyCipherImplementationAES23(context, config).hasAppKey())) {
             // Decrypting would trigger a biometric prompt, which a preflight must not.
             return status(STATE_UNKNOWN, REASON_AUTHENTICATION_REQUIRED, entryCount, false,
                     "Stored data is behind user authentication, so it was not read.");
         }
 
-        SharedPreferences keyPrefs = context.getSharedPreferences(
-                config.getEffectiveKeyStoragePrefsName(),
-                Context.MODE_PRIVATE
-        );
-
-        if (!hasRsaKeyStoreEntry(context, config) || keyPrefs.getString(GCM_WRAPPED_KEY, null) == null) {
-            // The key may just be at the pre-switch location; check before reporting loss.
-            FlutterSecureStorageConfig altConfig = alternateNamespaceConfig(config);
-            SharedPreferences altKeyPrefs = context.getSharedPreferences(
-                    altConfig.getEffectiveKeyStoragePrefsName(), Context.MODE_PRIVATE);
-            boolean pendingNamespaceRecovery = hasRsaKeyStoreEntry(context, altConfig)
-                    && altKeyPrefs.getString(GCM_WRAPPED_KEY, null) != null;
-            if (!pendingNamespaceRecovery) {
-                return unreadable(config, REASON_MISSING_KEY_MATERIAL, entryCount,
-                        "Stored data is orphaned: the key needed to decrypt it is gone.");
-            }
-            return status(STATE_OK, REASON_PENDING_NAMESPACE_RECOVERY, entryCount, false,
-                    "Key material is at the pre-namespace-switch location; the next "
-                            + "initialize() call will relocate it automatically.");
+        boolean isLost = keys.failure() == null
+                || FailureClassifier.classify(keys.failure()) == FailureClassifier.Verdict.KEY_LOST;
+        if (!isLost) {
+            return status(STATE_LEGACY_DATA_UNREADABLE, REASON_DECRYPT_FAILED, entryCount, false,
+                    "The key of the stored data can't be used right now: " + keys.failure().getMessage());
         }
+        if (!keys.isEmpty()) {
+            return unreadable(config, REASON_DECRYPT_FAILED, entryCount,
+                    (entryCount - readable) + " stored entries could not be decrypted.");
+        }
+        if (!hasMarkers) {
+            return unreadable(config, REASON_MISSING_ALGORITHM_MARKERS, entryCount,
+                    "Data carries no algorithm markers, so it was written by v9 or earlier, and its key is gone.");
+        }
+        if (isRemovedOrUnknown(savedKeyAlgorithm, savedStorageAlgorithm)) {
+            return unreadable(config, REASON_REMOVED_CIPHER, entryCount,
+                    "Data was encrypted with " + savedKeyAlgorithm + "/" + savedStorageAlgorithm
+                            + ", which is no longer used, and its key is gone.");
+        }
+        if (hasWrappedKey(context, config)) {
+            return unreadable(config, REASON_DECRYPT_FAILED, entryCount,
+                    "Stored data could not be decrypted: its key belongs to another Keystore key.");
+        }
+        return unreadable(config, REASON_MISSING_KEY_MATERIAL, entryCount,
+                "Stored data is orphaned: the key needed to decrypt it is gone.");
+    }
 
+    private static boolean willDeleteOnAlgorithmChange(Context context, FlutterSecureStorageConfig config,
+                                                       SharedPreferences dataPrefs, NamespacedConfigSource configSource) {
+        if (config.shouldMigrateOnAlgorithmChange() || !config.shouldDeleteOnFailure()) {
+            return false;
+        }
         try {
-            // Pass the saved algorithms as the current ones so the factory
-            // doesn't see an algorithm change.
-            StorageCipherFactory factory = new StorageCipherFactory(
-                    configSource, savedKeyAlgorithm, savedStorageAlgorithm, config);
-            StorageCipher cipher = factory.getSavedStorageCipher(context, null);
-            cipher.decrypt(Base64.decode(sampleValue, 0));
-            return status(STATE_OK, REASON_NONE, entryCount, false, "Stored data is readable.");
-        } catch (Throwable e) {
-            if (e instanceof VirtualMachineError) {
-                throw (VirtualMachineError) e;
-            }
-            Log.w(TAG, "Trial decryption of stored data failed", e);
-            boolean lost = e instanceof Exception && FailureClassifier.classify(
-                    StorageCipherFactory.explainRsaFailure(context, config, (Exception) e))
-                    == FailureClassifier.Verdict.KEY_LOST;
-            return status(STATE_LEGACY_DATA_UNREADABLE, REASON_DECRYPT_FAILED, entryCount,
-                    lost && config.shouldDeleteOnFailure(),
-                    "Stored data could not be decrypted: " + e.getMessage());
+            StoreMigration migration = new StoreMigration(context, config, dataPrefs, configSource,
+                    new StorageCipherFactory(configSource, config.getPrefOptionKeyCipherAlgorithm(),
+                            config.getPrefOptionStorageCipherAlgorithm(), config));
+            return !migration.hasForeignEntries() && migration.needsNewKey();
+        } catch (IllegalArgumentException e) {
+            return false; // Unknown markers: opening the store fails before it deletes anything.
         }
+    }
+
+    private static int countReadable(StorageCipher keys, List<String> values) {
+        int count = 0;
+        for (String value : values) {
+            count += StoreMigration.decrypts(keys, value) ? 1 : 0;
+        }
+        return count;
+    }
+
+    private static boolean isRemovedOrUnknown(String keyAlgorithm, String storageAlgorithm) {
+        try {
+            return KeyCipherAlgorithm.fromString(keyAlgorithm) == KeyCipherAlgorithm.RSA_ECB_PKCS1Padding
+                    || StorageCipherAlgorithm.fromString(storageAlgorithm) == StorageCipherAlgorithm.AES_CBC_PKCS7Padding;
+        } catch (IllegalArgumentException e) {
+            return true;
+        }
+    }
+
+    private static boolean hasWrappedKey(Context context, FlutterSecureStorageConfig config) {
+        return hasRsaKeyStoreEntry(context, config) && StorageCipherFactory.readWrappedKey(context, config,
+                KeyCipherAlgorithm.RSA_ECB_OAEPwithSHA_256andMGF1Padding) != null;
+    }
+
+    private static Map<String, Object> inspectEncryptedSharedPreferences(
+            Context context, FlutterSecureStorageConfig config, SharedPreferences dataPrefs,
+            NamespacedConfigSource configSource) {
+        int stored = countEncryptedSharedPreferencesEntries(dataPrefs);
+        if (stored == 0) {
+            return status(STATE_OK, REASON_NONE, 0, false, "No stored data.");
+        }
+        int recoverable = LegacyEncryptedPrefsMigration.countRecoverable(context, config, dataPrefs, configSource);
+        if (recoverable > 0) {
+            return status(STATE_OK, REASON_LEGACY_BACKEND_PRESENT, recoverable, false,
+                    "Data is in the EncryptedSharedPreferences store of v9; the next access copies it.");
+        }
+        boolean isOff = FlutterSecureStorageConfig.LEGACY_ESP_RECOVERY_OFF.equals(
+                config.getLegacyEncryptedPrefsRecovery());
+        boolean isSuperseded = !isOff && !LegacyEncryptedPrefsMigration.isWanted(config, dataPrefs, configSource);
+        if (isSuperseded || LegacyEncryptedPrefsMigration.countOwn(context, config, dataPrefs) == 0
+                && LegacyEncryptedPrefsMigration.hasLegacyEntries(dataPrefs)) {
+            return status(STATE_OK, REASON_NONE, 0, false,
+                    "No stored data. What is left of the EncryptedSharedPreferences store is old or not of this store.");
+        }
+        // It isn't deleted either, so a downgrade to v10 can still migrate the data if its key exists.
+        return status(STATE_LEGACY_DATA_UNREADABLE, REASON_LEGACY_BACKEND_PRESENT, stored, false,
+                isOff ? "Data is in the EncryptedSharedPreferences store of v9, and its recovery is turned off."
+                        : "Data is in the EncryptedSharedPreferences store of v9, which can't be decrypted.");
     }
 
     // Counts real entries in a Tink data file (not the keysets or our markers).
@@ -208,13 +237,6 @@ public final class UpgradeInspector {
             count++;
         }
         return count;
-    }
-
-    // The config for the other side of a namespace switch, where the key
-    // currently lives if one is pending.
-    private static FlutterSecureStorageConfig alternateNamespaceConfig(FlutterSecureStorageConfig config) {
-        String name = config.getEffectiveDataPrefsName();
-        return config.hasStorageNamespace() ? config.withoutStorageNamespace() : config.withStorageNamespace(name);
     }
 
     // Whether the RSA-OAEP key that decrypts non-biometric data is still in

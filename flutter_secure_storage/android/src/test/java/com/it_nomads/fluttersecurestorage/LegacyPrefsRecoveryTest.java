@@ -27,6 +27,7 @@ import org.junit.runner.RunWith;
 import org.robolectric.RobolectricTestRunner;
 import org.robolectric.annotation.Config;
 
+import java.security.InvalidKeyException;
 import java.security.KeyStore;
 import java.util.Map;
 
@@ -86,6 +87,7 @@ public class LegacyPrefsRecoveryTest {
         store.restart();
 
         assertNull(store.read(options(), "a"));
+        assertEquals("ok", store.upgradeStatus(options()).get("state"));
         store.restart();
         assertEquals("1", store.read(FILL, "a"));
     }
@@ -129,5 +131,29 @@ public class LegacyPrefsRecoveryTest {
                 .edit().putBoolean(LegacyEncryptedPrefsMigration.MIGRATED_FLAG, true).commit();
 
         assertEquals("1", store.read(options(), "a"));
+    }
+
+    @Test
+    public void upgradeStatus_tellsRecoverableFromLost() throws Exception {
+        assertEquals("ok", store.upgradeStatus(options()).get("state"));
+        assertEquals(1, store.upgradeStatus(options()).get("entryCount"));
+        assertEquals("legacyDataUnreadable", store.upgradeStatus(OFF).get("state"));
+        assertEquals("ok", store.upgradeStatus(options("preferencesKeyPrefix", "third")).get("state"));
+
+        deleteKeystoreKey(LegacyEncryptedPrefsMigration.MASTER_KEY_ALIAS);
+        assertEquals("legacyDataUnreadable", store.upgradeStatus(options()).get("state"));
+    }
+
+    @Test
+    public void leftoversOfTheOldFormat_areNoData() throws Exception {
+        deleteKeystoreKey(LegacyEncryptedPrefsMigration.MASTER_KEY_ALIAS);
+        store.write(biometric(), "token", "secret");
+        store.delete(biometric(), "token");
+        store.restart();
+
+        // Only an empty store replaces a key that fails for an unknown reason.
+        FakeAndroidKeyStore.failExistingAesKeysWith(new InvalidKeyException("Unknown"));
+        store.write(biometric(), "token", "new");
+        assertEquals("new", store.read(biometric(), "token"));
     }
 }
