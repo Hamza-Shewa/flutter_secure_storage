@@ -21,6 +21,7 @@
 * **darwin:** apply newly requested or changed `accessControlFlags` to existing items when they are written
 * **darwin:** keep the iCloud copy of an item when writing with `synchronizable: false`
 * **darwin:** keep the Secure Enclave key of other access groups on `deleteAll`, and never create a new key while reading
+* **darwin:** read a value with `useSecureEnclave: true` that an older version first stored with and then without that option
 * **darwin:** apply `isInvisible` and `isNegative`, which were ignored
 * **darwin:** find items after `label`, `description` or `comment` changes
 * **darwin:** return an error for invalid options instead of crashing
