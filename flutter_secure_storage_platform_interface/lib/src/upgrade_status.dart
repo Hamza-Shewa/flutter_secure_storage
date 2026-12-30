@@ -106,8 +106,8 @@ class SecureStorageUpgradeStatus {
   /// Whether the next read or write will delete data. True when
   /// [state] is [SecureStorageUpgradeState.legacyDataUnreadable] and
   /// `resetOnError` is enabled (the default); when false the data stays on disk
-  /// and the next access fails. Also true for readable data when the algorithm
-  /// changed and `migrateOnAlgorithmChange` is off.
+  /// and the next access fails. Also true in any other [state] when the algorithm
+  /// changed, `migrateOnAlgorithmChange` is off and `resetOnError` is on.
   final bool willDiscardOnNextAccess;
 
   /// A human-readable explanation for a log line, if the platform gave one. Not

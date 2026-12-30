@@ -133,10 +133,9 @@ class KeyCipherImplementationRSAOAEP implements KeyCipher {
     }
 
     private void createRSAKeysIfNeeded(Context context) throws Exception {
-        // A new key makes the stored data key useless, so then the old one must really be gone.
+        // A new key makes the stored data keys useless, so then the old one must really be gone.
         // A missing certificate doesn't mean that: unwrapping works without it.
-        boolean inUse = context.getSharedPreferences(config.getEffectiveKeyStoragePrefsName(), Context.MODE_PRIVATE)
-                .contains(StorageCipherImplementationGCM.WRAPPED_KEY_PREF);
+        boolean inUse = ExistingDataKeys.areStored(context, config);
         Key privateKey = inUse ? KeystoreKeys.find(keyAlias) : KeystoreKeys.open().getKey(keyAlias, null);
         if (privateKey == null) {
             createKeys(context);

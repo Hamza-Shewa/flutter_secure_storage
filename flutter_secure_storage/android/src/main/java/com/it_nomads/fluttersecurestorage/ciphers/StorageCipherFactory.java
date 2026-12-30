@@ -30,9 +30,15 @@ public class StorageCipherFactory {
     private final FlutterSecureStorageConfig config;
 
     public StorageCipherFactory(NamespacedConfigSource configSource, String keyCipherAlgorithm, String storageCipherAlgorithm, FlutterSecureStorageConfig config) {
+        this(new String[] {readSavedKeyAlgorithm(configSource), readSavedStorageAlgorithm(configSource)},
+                keyCipherAlgorithm, storageCipherAlgorithm, config);
+    }
+
+    /** @param savedMarkers the algorithm markers {key, storage} of the data; either can be null */
+    public StorageCipherFactory(String[] savedMarkers, String keyCipherAlgorithm, String storageCipherAlgorithm, FlutterSecureStorageConfig config) {
         this.config = config;
-        final String savedKeyCipherAlgorithm = configSource.getString(ELEMENT_PREFERENCES_ALGORITHM_KEY, null);
-        final String savedStorageCipherAlgorithm = configSource.getString(ELEMENT_PREFERENCES_ALGORITHM_STORAGE, null);
+        final String savedKeyCipherAlgorithm = savedMarkers[0];
+        final String savedStorageCipherAlgorithm = savedMarkers[1];
 
         if (savedKeyCipherAlgorithm == null || savedStorageCipherAlgorithm == null) {
             // Without markers the data was most likely written by version 9 with its defaults. It
@@ -222,7 +228,7 @@ public class StorageCipherFactory {
         return explain(failure, KeyCipherImplementationRSAOAEP.works(context, config));
     }
 
-    private static Exception explain(Exception failure, boolean keyWorks) {
+    static Exception explain(Exception failure, boolean keyWorks) {
         boolean badPadding = isCausedBy(failure, BadPaddingException.class);
         // Which of the two a wrong key gives depends on the device. Other failures, such as
         // refusing to start the operation, aren't about the stored data key.

@@ -2,6 +2,7 @@ package com.it_nomads.fluttersecurestorage;
 
 import android.content.Context;
 import android.content.SharedPreferences;
+import android.os.SystemClock;
 import android.util.Base64;
 import android.util.Log;
 
@@ -15,12 +16,13 @@ import com.google.crypto.tink.RegistryConfiguration;
 import com.google.crypto.tink.aead.AeadConfig;
 import com.google.crypto.tink.daead.DeterministicAeadConfig;
 import com.google.crypto.tink.integration.android.AndroidKeysetManager;
+import com.it_nomads.fluttersecurestorage.ciphers.KeyLostException;
+import com.it_nomads.fluttersecurestorage.ciphers.KeystoreKeys;
 import com.it_nomads.fluttersecurestorage.ciphers.StorageCipher;
 
 import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 import java.security.GeneralSecurityException;
-import java.security.KeyStore;
 import java.util.HashMap;
 import java.util.Map;
 
@@ -92,14 +94,15 @@ final class LegacyEncryptedPrefsMigration {
     }
 
     /**
-     * Runs the migration if it's needed. Never throws: a failure is logged and leaves the
-     * legacy data in place, so the next initialize() retries.
+     * Runs the migration if it's needed. ESP data that can never be read again is left in place
+     * and logged. Any other failure throws: an app that finds its store empty would write to it,
+     * and the ESP data would not be copied any more after that.
      */
     static void migrateIfNeeded(@NonNull Context context,
                                 @NonNull FlutterSecureStorageConfig config,
                                 @NonNull SharedPreferences dataPrefs,
                                 @NonNull NamespacedConfigSource configSource,
-                                @Nullable StorageCipher cipher) {
+                                @Nullable StorageCipher cipher) throws Exception {
         if (FlutterSecureStorageConfig.LEGACY_ESP_RECOVERY_OFF.equals(config.getLegacyEncryptedPrefsRecovery())) {
             return;
         }
@@ -119,38 +122,70 @@ final class LegacyEncryptedPrefsMigration {
             Log.i(TAG, "Legacy EncryptedSharedPreferences data left in place: the app already used current storage");
             return;
         }
-        if (cipher == null) {
-            // Per-operation biometric store: no cipher until the next prompt. Opening it only
-            // skips the prompt when isPending() found nothing, so leave it for a later run.
-            Log.w(TAG, "Legacy EncryptedSharedPreferences data found, but no storage cipher is available yet");
-            return;
-        }
-        if (!masterKeyExists()) {
-            // Without the Keystore key the keysets can't be decrypted. Leave everything in
-            // place so checkUpgradeStatus() keeps reporting it.
-            Log.e(TAG, "Legacy EncryptedSharedPreferences data found, but its master key is missing");
-            return;
-        }
-
+        Map<String, LegacyEntry> legacy;
         try {
-            String fileName = config.getEffectiveDataPrefsName();
-            Map<String, LegacyEntry> legacy = readLegacyEntries(dataPrefs, fileName,
-                    config.getSharedPreferencesKeyPrefix(), openKeyDaead(context, fileName),
-                    openValueAead(context, fileName));
-            Result result = migrate(dataPrefs, configSource, legacy, cipher);
-            Log.i(TAG, "Migrated " + result.migrated + " items from legacy EncryptedSharedPreferences ("
-                    + result.keptCurrent + " already had newer values)");
-        } catch (Exception e) {
-            Log.e(TAG, "Legacy EncryptedSharedPreferences migration failed; will retry on next start", e);
+            legacy = readOwn(context, config, dataPrefs);
+        } catch (KeyLostException e) {
+            // Everything stays in place, so checkUpgradeStatus() keeps reporting it.
+            Log.e(TAG, "Legacy EncryptedSharedPreferences data found, but it can't be decrypted any more", e);
+            return;
         }
+        if (cipher == null) {
+            // Per-operation biometric store: it is only opened without a prompt if isPending()
+            // found nothing to copy.
+            if (!legacy.isEmpty()) {
+                throw new Exception("The data of version 9 could not be read before, try again");
+            }
+            return;
+        }
+        Result result = migrate(dataPrefs, configSource, legacy, cipher);
+        Log.i(TAG, "Migrated " + result.migrated + " items from legacy EncryptedSharedPreferences ("
+                + result.keptCurrent + " already had newer values)");
     }
 
-    /** Whether opening the store would copy ESP data into it. */
+    /**
+     * This store's ESP entries. Throws a {@link KeyLostException} if they can never be read again,
+     * and any other exception if that isn't proven.
+     */
+    private static Map<String, LegacyEntry> readOwn(Context context, FlutterSecureStorageConfig config,
+                                                    SharedPreferences dataPrefs) throws Exception {
+        String fileName = config.getEffectiveDataPrefsName();
+        Exception failure = null;
+        for (int attempt = 0; attempt < 3; attempt++) {
+            SystemClock.sleep(KeystoreKeys.RETRY_DELAY_MS * attempt);
+            try {
+                if (KeystoreKeys.find(MASTER_KEY_ALIAS) == null) {
+                    throw new KeyLostException("The master key of EncryptedSharedPreferences is missing");
+                }
+                return readLegacyEntries(dataPrefs, fileName, config.getSharedPreferencesKeyPrefix(),
+                        openKeyDaead(context, fileName), openValueAead(context, fileName));
+            } catch (KeyLostException e) {
+                throw e;
+            } catch (Exception e) {
+                failure = e;
+            }
+        }
+        if (KeystoreKeys.aesKeyWorks(MASTER_KEY_ALIAS)) {
+            throw new KeyLostException("The keysets of EncryptedSharedPreferences are damaged", failure);
+        }
+        throw new Exception("The data of version 9 can't be read right now: " + failure, failure);
+    }
+
+    /** Whether opening the store would copy ESP data into it, or fail because it can't do so now. */
     static boolean isPending(@NonNull Context context,
                              @NonNull FlutterSecureStorageConfig config,
                              @NonNull SharedPreferences dataPrefs,
                              @NonNull NamespacedConfigSource configSource) {
-        return countRecoverable(context, config, dataPrefs, configSource) > 0;
+        if (!hasKeysets(dataPrefs) || !hasLegacyEntries(dataPrefs) || !isWanted(config, dataPrefs, configSource)) {
+            return false;
+        }
+        try {
+            return !readOwn(context, config, dataPrefs).isEmpty();
+        } catch (KeyLostException e) {
+            return false;
+        } catch (Exception e) {
+            return true;
+        }
     }
 
     /** How many ESP entries opening the store would copy into it. Read-only. */
@@ -168,13 +203,8 @@ final class LegacyEncryptedPrefsMigration {
         if (!hasKeysets(dataPrefs) || !hasLegacyEntries(dataPrefs)) {
             return 0;
         }
-        if (!masterKeyExists()) {
-            return -1;
-        }
-        String fileName = config.getEffectiveDataPrefsName();
         try {
-            return readLegacyEntries(dataPrefs, fileName, config.getSharedPreferencesKeyPrefix(),
-                    openKeyDaead(context, fileName), openValueAead(context, fileName)).size();
+            return readOwn(context, config, dataPrefs).size();
         } catch (Exception e) {
             Log.w(TAG, "Could not read the legacy EncryptedSharedPreferences data", e);
             return -1;
@@ -233,27 +263,28 @@ final class LegacyEncryptedPrefsMigration {
 
     /**
      * Deletes this store's ESP entry for {@code key}, or all of its ESP entries if that is null.
-     * Otherwise a later migration would bring back values the app has deleted.
+     * Otherwise a later migration would bring back values the app has deleted. An entry that such
+     * a migration can still reach, but that can't be found now, is an error.
      */
     static void deleteEntries(@NonNull Context context,
                               @NonNull FlutterSecureStorageConfig config,
                               @NonNull SharedPreferences dataPrefs,
                               @Nullable String key) throws Exception {
-        if (!hasKeysets(dataPrefs) || !masterKeyExists()) {
-            return; // Nothing there, or nothing that can ever be decrypted again.
+        if (!hasKeysets(dataPrefs) || !hasLegacyEntries(dataPrefs)) {
+            return;
         }
-        String fileName = config.getEffectiveDataPrefsName();
         Map<String, LegacyEntry> legacy;
         try {
-            legacy = readLegacyEntries(dataPrefs, fileName,
-                    config.getSharedPreferencesKeyPrefix(), openKeyDaead(context, fileName),
-                    openValueAead(context, fileName));
+            legacy = readOwn(context, config, dataPrefs);
         } catch (Exception e) {
-            // Damaged keysets would make every later delete fail too, so this is not an error.
             Log.w(TAG, "Could not read the legacy EncryptedSharedPreferences data to delete it", e);
+            NamespacedConfigSource configSource =
+                    new NamespacedConfigSource(context, config.getEffectiveDataPrefsName());
             if (key == null) { // Never bring it back.
-                new NamespacedConfigSource(context, fileName).edit()
-                        .putBoolean(DELETED_FLAG + config.getSharedPreferencesKeyPrefix(), true).commit();
+                StoreMigration.commit(configSource.edit()
+                        .putBoolean(DELETED_FLAG + config.getSharedPreferencesKeyPrefix(), true));
+            } else if (!(e instanceof KeyLostException) && isWanted(config, dataPrefs, configSource)) {
+                throw e;
             }
             return;
         }
@@ -389,17 +420,6 @@ final class LegacyEncryptedPrefsMigration {
         }
         String value = new String(plainValue, buffer.position(), length, StandardCharsets.UTF_8);
         return NULL_VALUE.equals(value) ? null : value;
-    }
-
-    private static boolean masterKeyExists() {
-        try {
-            KeyStore keyStore = KeyStore.getInstance("AndroidKeyStore");
-            keyStore.load(null);
-            return keyStore.containsAlias(MASTER_KEY_ALIAS);
-        } catch (Exception e) {
-            Log.w(TAG, "Could not check for the legacy master key", e);
-            return false;
-        }
     }
 
     // No key template on purpose: with a template, a missing keyset would be generated and

@@ -239,4 +239,17 @@ public class InterruptedMigrationTest {
         assertEquals("secret", store.read(options, "token"));
         assertTrue(store.data().contains(PREFIX + "_bad"));
     }
+
+    @Test
+    public void onlyTheBackupIsLeft_isReported() {
+        store.write(options(), "token", "secret");
+        moveToBackup(store.data());
+        moveToBackup(store.keys());
+        config().edit().putString(STATUS, "complete").commit();
+        store.restart();
+
+        Map<String, Object> status = store.upgradeStatus(options());
+        assertEquals("ok", status.get("state"));
+        assertEquals(1, status.get("entryCount"));
+    }
 }

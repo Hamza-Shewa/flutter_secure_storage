@@ -6,7 +6,7 @@ public final class KeyLostException extends Exception {
         super(message);
     }
 
-    KeyLostException(String message, Throwable cause) {
+    public KeyLostException(String message, Throwable cause) {
         super(message, cause);
     }
 }
