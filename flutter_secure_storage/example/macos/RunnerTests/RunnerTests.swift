@@ -157,12 +157,15 @@ private final class FakeKeychain: KeychainClient {
     var keys: [Key] = []
     var isSecureEnclaveAvailable = true
     var isSimulator = false
+    /// Nil as on iOS. Tests for macOS set it.
+    var legacyAccessGroup: String?
     var createKeyError: OSSecError?
 
     /// Return a status to make a matching call fail before it changes anything.
     var failCopy: ([CFString: Any]) -> OSStatus? = { _ in nil }
     var failAdd: ([CFString: Any]) -> OSStatus? = { _ in nil }
     var failUpdate: ([CFString: Any]) -> OSStatus? = { _ in nil }
+    var failDelete: ([CFString: Any]) -> OSStatus? = { _ in nil }
     var beforeAdd: () -> Void = {}
 
     func item(_ account: String, group: String = FakeKeychain.defaultGroup, synchronizable: Bool = false) -> Item? {
@@ -227,6 +230,7 @@ private final class FakeKeychain: KeychainClient {
     }
 
     func delete(_ query: [CFString: Any]) -> OSStatus {
+        if let status = failDelete(query) { return status }
         if isKeyQuery(query) {
             let count = keys.count
             keys.removeAll { matches($0, query) }
@@ -584,6 +588,90 @@ class KeychainStorageTests: XCTestCase {
 
         XCTAssertEqual(keychain.text("key", group: "TEAM.a"), "a")
         assertReads(params(group: "TEAM.b"), "b")
+    }
+
+    // MARK: Items that macOS versions up to 0.4.3 stored in the default group, ignoring groupId
+
+    func testGroupFindsItemsStoredWhileItWasIgnored() throws {
+        keychain.items = [.init("key", Data("old".utf8)), .init("other", Data("b".utf8), group: "TEAM.b")]
+        let options = params(group: "TEAM.a")
+
+        assertReads(options, nil) // iOS always used the group.
+
+        keychain.legacyAccessGroup = FakeKeychain.defaultGroup
+        assertReads(options, "old")
+        XCTAssertTrue(try storage.containsKey(params: options).get())
+        XCTAssertEqual(storage.readAll(params: params(nil, group: "TEAM.a")).value as? [String: String], ["key": "old"])
+        // Only the default group is searched as well, not every group of the app.
+        assertReads(params("other", group: "TEAM.a"), nil)
+        XCTAssertFalse(try storage.containsKey(params: params("other", group: "TEAM.a")).get())
+    }
+
+    func testItemInTheGroupWinsOverTheDefaultGroup() {
+        keychain.legacyAccessGroup = FakeKeychain.defaultGroup
+        keychain.items = [.init("key", Data("old".utf8)), .init("key", Data("new".utf8), group: "TEAM.a")]
+
+        assertReads(params(group: "TEAM.a"), "new")
+        XCTAssertEqual(storage.readAll(params: params(nil, group: "TEAM.a")).value as? [String: String], ["key": "new"])
+    }
+
+    func testWriteMovesTheItemToItsGroup() {
+        keychain.legacyAccessGroup = FakeKeychain.defaultGroup
+        for alreadyInGroup in [false, true] {
+            keychain.items = [.init("key", Data("old".utf8))]
+            if alreadyInGroup { keychain.items.append(.init("key", Data("older".utf8), group: "TEAM.a")) }
+
+            assertStored(params(group: "TEAM.a"), "new")
+
+            XCTAssertEqual(keychain.items.map { $0.group }, ["TEAM.a"])
+            assertReads(params(group: "TEAM.a"), "new")
+        }
+    }
+
+    func testFailedWriteToTheGroupKeepsTheOldItem() {
+        keychain.legacyAccessGroup = FakeKeychain.defaultGroup
+        keychain.items = [.init("key", Data("old".utf8))]
+        keychain.failAdd = { _ in errSecNotAvailable }
+
+        XCTAssertEqual(storage.write(params: params(group: "TEAM.a"), value: "new").status, errSecNotAvailable)
+
+        assertReads(params(group: "TEAM.a"), "old")
+    }
+
+    func testOldCopyThatCannotBeRemovedIsReported() {
+        keychain.legacyAccessGroup = FakeKeychain.defaultGroup
+        keychain.items = [.init("key", Data("old".utf8))]
+        keychain.failDelete = { _ in errSecNotAvailable }
+
+        let response = storage.write(params: params(group: "TEAM.a"), value: "new")
+
+        XCTAssertEqual(response.status, errSecNotAvailable)
+        XCTAssertTrue(response.message?.contains("old copy") ?? false, response.message ?? "no message")
+    }
+
+    func testDeleteCoversTheDefaultGroupButNoOther() {
+        keychain.legacyAccessGroup = FakeKeychain.defaultGroup
+        for deleteAll in [false, true] {
+            keychain.items = ["TEAM.a", FakeKeychain.defaultGroup, "TEAM.b"].map { .init("key", Data("x".utf8), group: $0) }
+
+            let response = deleteAll ? storage.deleteAll(params: params(nil, group: "TEAM.a")) : storage.delete(params: params(group: "TEAM.a"))
+
+            XCTAssertEqual(response.status, errSecSuccess)
+            XCTAssertEqual(keychain.items.map { $0.group }, ["TEAM.b"])
+        }
+    }
+
+    func testOldEnclaveValueInTheDefaultGroupIsReadAndMoved() throws {
+        keychain.legacyAccessGroup = FakeKeychain.defaultGroup
+        try storeInOldEnclaveFormat("old")
+        let options = params(enclave: true, group: "TEAM.a")
+
+        assertReads(options, "old")
+        XCTAssertEqual(storage.readAll(params: params(nil, enclave: true, group: "TEAM.a")).value as? [String: String], ["key": "old"])
+
+        assertStored(options, "new")
+        XCTAssertEqual(keychain.items.map { "\($0.group) \($0.account)" }, ["TEAM.a key"])
+        assertReads(options, "new")
     }
 
     func testFileKeychainNeverUsesAccessGroupOrSynchronizable() throws {

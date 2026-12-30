@@ -99,6 +99,10 @@ protocol KeychainClient {
 
     /// Whether this is a simulator, where the enclave can be reported as available and still fail.
     var isSimulator: Bool { get }
+
+    /// The access group that versions up to 0.4.3 stored items in on macOS, where they ignored
+    /// `groupId`: the app's default group. Nil on iOS, which always used `groupId`.
+    var legacyAccessGroup: String? { get }
 }
 
 /// The real keychain.
@@ -141,6 +145,19 @@ struct SystemKeychainClient: KeychainClient {
         return true
         #else
         return false
+        #endif
+    }
+
+    var legacyAccessGroup: String? {
+        #if os(macOS)
+        // The keychain has no call that returns the default group. It is the first keychain access
+        // group, or the application identifier when there is none (see SecEntitlements.h).
+        guard let task = SecTaskCreateFromSelf(nil) else { return nil }
+        let groups = SecTaskCopyValueForEntitlement(task, "keychain-access-groups" as CFString, nil) as? [String]
+        return groups?.first
+            ?? SecTaskCopyValueForEntitlement(task, "com.apple.application-identifier" as CFString, nil) as? String
+        #else
+        return nil
         #endif
     }
 }
@@ -302,6 +319,18 @@ class FlutterSecureStorage {
 
     private func accessGroup(_ params: KeychainQueryParameters) -> String? {
         return usesFileKeychain(params) ? nil : params.accessGroup
+    }
+
+    /// The parameters for each access group to look in: the configured group first, then the group
+    /// that still has the items of versions that ignored `groupId`. Never every group of the app,
+    /// because another group can have a different item with the same key.
+    private func searchScopes(_ params: KeychainQueryParameters) -> [KeychainQueryParameters] {
+        guard let group = accessGroup(params), let legacyGroup = keychain.legacyAccessGroup, legacyGroup != group else {
+            return [params]
+        }
+        var legacy = params
+        legacy.accessGroup = legacyGroup
+        return [params, legacy]
     }
 
     /// Whether the item itself syncs. Ignored with the Secure Enclave, whose keys are device-bound.
@@ -486,8 +515,17 @@ class FlutterSecureStorage {
             }
         }
         guard status == errSecSuccess else { throw OSSecError(status: status) }
+
+        // A copy left in the old group would come back when this item is removed.
+        for scope in searchScopes(params).dropFirst() {
+            let status = keychain.delete(identityQuery(account: account, synchronizable: synchronizable, params: scope))
+            guard status == errSecSuccess || status == errSecItemNotFound else {
+                throw OSSecError(status: status, message: "The value was stored, but the old copy in the default access group could not be removed.")
+            }
+        }
     }
 
+    /// Finds an item in the access group of the parameters only (see `searchScopes`).
     private func findItem(account: String, params: KeychainQueryParameters) throws -> StoredItem? {
         for var query in try searchQueries(account: account, synchronizable: isSynchronizable(params), params: params) {
             query[kSecReturnData] = true
@@ -718,12 +756,14 @@ class FlutterSecureStorage {
     /// This function checks both synchronizable and non-synchronizable states.
     internal func containsKey(params: KeychainQueryParameters) -> Result<Bool, OSSecError> {
         do {
-            for synchronizable in synchronizableStates(params) {
-                for var query in try searchQueries(account: params.key, synchronizable: synchronizable, params: params) {
-                    query[kSecReturnData] = false
-                    let status = copyMatching(query, params: params).status
-                    if status == errSecSuccess { return .success(true) }
-                    if status != errSecItemNotFound { return .failure(OSSecError(status: status)) }
+            for scope in searchScopes(params) {
+                for synchronizable in synchronizableStates(scope) {
+                    for var query in try searchQueries(account: scope.key, synchronizable: synchronizable, params: scope) {
+                        query[kSecReturnData] = false
+                        let status = copyMatching(query, params: scope).status
+                        if status == errSecSuccess { return .success(true) }
+                        if status != errSecItemNotFound { return .failure(OSSecError(status: status)) }
+                    }
                 }
             }
             return .success(false)
@@ -739,31 +779,35 @@ class FlutterSecureStorage {
     internal func readAll(params: KeychainQueryParameters) -> FlutterSecureStorageResponse {
         return respond {
             var results: [String: String] = [:]
-            for var query in try searchQueries(account: nil, synchronizable: isSynchronizable(params), params: params) {
-                query[kSecMatchLimit] = kSecMatchLimitAll
-                query[kSecReturnAttributes] = true
-                query[kSecReturnData] = true
+            var seen: Set<String> = []
+            for scope in searchScopes(params) {
+                for var query in try searchQueries(account: nil, synchronizable: isSynchronizable(scope), params: scope) {
+                    query[kSecMatchLimit] = kSecMatchLimitAll
+                    query[kSecReturnAttributes] = true
+                    query[kSecReturnData] = true
 
-                let (status, result) = copyMatching(query, params: params)
-                if status == errSecItemNotFound { continue }
-                guard status == errSecSuccess else { throw OSSecError(status: status) }
+                    let (status, result) = copyMatching(query, params: scope)
+                    if status == errSecItemNotFound { continue }
+                    guard status == errSecSuccess else { throw OSSecError(status: status) }
 
-                for item in (result as? [[CFString: Any]]) ?? [] {
-                    // Skip wrapped key items (companions of old Secure Enclave items) and keys that
-                    // an earlier query already found.
-                    guard let key = item[kSecAttrAccount] as? String,
-                          !key.hasPrefix(FlutterSecureStorage.wrappedKeyPrefix),
-                          results[key] == nil,
-                          let data = item[kSecValueData] as? Data else { continue }
-                    // Without the option, Secure Enclave items are left out like any other item that
-                    // is not text, so that they don't block reading the rest.
-                    if !usesSecureEnclave(params), EnclaveEnvelope.matches(data) { continue }
+                    for item in (result as? [[CFString: Any]]) ?? [] {
+                        // Skip wrapped key items (companions of old Secure Enclave items) and keys
+                        // that an earlier query already found, even if their value is left out.
+                        guard let key = item[kSecAttrAccount] as? String,
+                              !key.hasPrefix(FlutterSecureStorage.wrappedKeyPrefix),
+                              !seen.contains(key),
+                              let data = item[kSecValueData] as? Data else { continue }
+                        seen.insert(key)
+                        // Without the option, Secure Enclave items are left out like any other item
+                        // that is not text, so that they don't block reading the rest.
+                        if !usesSecureEnclave(scope), EnclaveEnvelope.matches(data) { continue }
 
-                    let stored = StoredItem(data: data, accessGroup: item[kSecAttrAccessGroup] as? String)
-                    do {
-                        results[key] = try value(of: stored, account: key, params: params)
-                    } catch let error as OSSecError {
-                        throw OSSecError(status: error.status, message: "Could not read '\(key)'. \(error.message ?? "")")
+                        let stored = StoredItem(data: data, accessGroup: item[kSecAttrAccessGroup] as? String)
+                        do {
+                            results[key] = try value(of: stored, account: key, params: scope)
+                        } catch let error as OSSecError {
+                            throw OSSecError(status: error.status, message: "Could not read '\(key)'. \(error.message ?? "")")
+                        }
                     }
                 }
             }
@@ -777,8 +821,12 @@ class FlutterSecureStorage {
             guard let account = params.key else {
                 throw OSSecError(status: errSecParam, message: "A key is required.")
             }
-            guard let item = try findItem(account: account, params: params) else { return nil }
-            return try value(of: item, account: account, params: params)
+            for scope in searchScopes(params) {
+                if let item = try findItem(account: account, params: scope) {
+                    return try value(of: item, account: account, params: scope)
+                }
+            }
+            return nil
         }
     }
 
@@ -801,7 +849,9 @@ class FlutterSecureStorage {
             // at this point, so a failure here is not a failed write. A synchronizable write leaves
             // the local item, which still needs the key, as it was.
             if !isSynchronizable(params) {
-                _ = keychain.delete(identityQuery(account: wrappedKeyName(for: account), synchronizable: false, params: params))
+                for scope in searchScopes(params) {
+                    _ = keychain.delete(identityQuery(account: wrappedKeyName(for: account), synchronizable: false, params: scope))
+                }
             }
             return nil
         }
@@ -839,8 +889,10 @@ class FlutterSecureStorage {
     /// Deletes one account, or every account when nil, in both synchronizable states and whatever
     /// protection the items were stored with.
     private func performDelete(account: String?, params: KeychainQueryParameters) throws {
-        let statuses = synchronizableStates(params).map { synchronizable in
-            keychain.delete(identityQuery(account: account, synchronizable: synchronizable, params: params))
+        let statuses = searchScopes(params).flatMap { scope in
+            synchronizableStates(scope).map { synchronizable in
+                keychain.delete(identityQuery(account: account, synchronizable: synchronizable, params: scope))
+            }
         }
         // Success if any state was deleted, or if there was nothing to delete.
         if statuses.contains(errSecSuccess) { return }
