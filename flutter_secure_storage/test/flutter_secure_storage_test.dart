@@ -361,6 +361,15 @@ void main() {
       expect(allData, equals(initialData));
     });
 
+    test('readAll returns a copy', () async {
+      final allData = await storagePlatform.readAll(options: {});
+      allData.remove('key1');
+      await storagePlatform.delete(key: 'key2', options: {});
+
+      expect(allData, {'key2': 'value2'});
+      expect(await storagePlatform.read(key: 'key1', options: {}), 'value1');
+    });
+
     test('modifying data does not affect initial data map', () async {
       await storagePlatform.write(key: 'key1', value: 'newvalue1', options: {});
       expect(initialData['key1'], 'value1');
@@ -1116,6 +1125,56 @@ void main() {
       // Verify no listeners were called (covers early return)
       expect(calls.isEmpty, isTrue);
     });
+
+    group('Listeners can unregister while they are called:', () {
+      late List<String> calls;
+
+      void once(String? value) {
+        calls.add('once');
+        storage.unregisterListener(key: 'key1', listener: once);
+      }
+
+      void always(String? value) => calls.add('always');
+
+      setUp(() {
+        calls = [];
+        FlutterSecureStorage.setMockInitialValues({'key1': 'old'});
+        storage
+          ..registerListener(key: 'key1', listener: once)
+          ..registerListener(key: 'key1', listener: always);
+      });
+
+      test('write', () async {
+        await storage.write(key: 'key1', value: 'new');
+        expect(calls, ['once', 'always']);
+
+        await storage.write(key: 'key1', value: 'newer');
+        expect(calls, ['once', 'always', 'always']);
+      });
+
+      test('delete', () async {
+        await storage.delete(key: 'key1');
+        expect(calls, ['once', 'always']);
+      });
+
+      test('deleteAll', () async {
+        await storage.deleteAll();
+        expect(calls, ['once', 'always']);
+      });
+
+      test('deleteAll, when a listener removes those of all keys', () async {
+        storage
+          ..registerListener(
+            key: 'key1',
+            listener: (_) => storage.unregisterAllListeners(),
+          )
+          ..registerListener(key: 'key2', listener: always);
+
+        await storage.deleteAll();
+        expect(calls, ['once', 'always', 'always']);
+        expect(storage.getListeners, isEmpty);
+      });
+    });
   });
 
   group('iOS/macOS Cupertino Protected Data Tests', () {
@@ -1243,6 +1302,15 @@ void main() {
           FlutterSecureStoragePlatform.instance
               as TestFlutterSecureStoragePlatform;
       expect(platform.data, equals(testData));
+    });
+
+    test('values set from a const map can be changed', () async {
+      FlutterSecureStorage.setMockInitialValues(const {'a': '1'});
+
+      await storage.write(key: 'b', value: '2');
+      await storage.delete(key: 'a');
+
+      expect(await storage.readAll(), {'b': '2'});
     });
 
     test('setMockInitialValues with empty map', () {
