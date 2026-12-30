@@ -823,9 +823,74 @@ class KeychainStorageTests: XCTestCase {
             XCTAssertEqual(response.status, errSecDecode)
             XCTAssertNil(response.value)
             let all = storage.readAll(params: params(nil, enclave: true))
-            XCTAssertEqual(all.status, errSecDecode)
-            XCTAssertTrue(all.message?.contains("'key'") ?? false, all.message ?? "no message")
+            if data == changedVersion {
+                // A newer plugin version can still read it, so it is not lost.
+                XCTAssertEqual(all.status, errSecDecode)
+                XCTAssertTrue(all.message?.contains("'key'") ?? false, all.message ?? "no message")
+            } else {
+                XCTAssertEqual(all.value as? [String: String], [:], all.message ?? "")
+            }
         }
+    }
+
+    func testReadAllLeavesOutValuesWhoseEnclaveKeyIsGone() throws {
+        // As after a restore on another device, where the enclave key does not exist.
+        assertStored(params("lost", enclave: true), "secret")
+        keychain.keys = []
+        XCTAssertEqual(storage.readAll(params: params(nil, enclave: true)).value as? [String: String], [:])
+
+        // The next write creates a key that can't decrypt the old value either.
+        assertStored(params("new", enclave: true), "value")
+        XCTAssertEqual(storage.readAll(params: params(nil, enclave: true)).value as? [String: String], ["new": "value"])
+
+        // The loss stays visible for the key itself, and nothing is deleted.
+        XCTAssertEqual(storage.read(params: params("lost", enclave: true)).status, errSecDecode)
+        XCTAssertTrue(try storage.containsKey(params: params("lost", enclave: true)).get())
+        XCTAssertEqual(keychain.items.count, 2)
+    }
+
+    func testReadAllLeavesOutOldValuesThatLostTheirWrappedKey() throws {
+        try storeInOldEnclaveFormat("a", account: "mixed")
+        try storeInOldEnclaveFormat("b", account: "alone")
+        try storeInOldEnclaveFormat("c", account: "good")
+        // An interrupted overwrite paired a new wrapped key with the old value.
+        let wrapped = keychain.items.firstIndex { $0.account == "fss.wrapped.mixed" }!
+        keychain.items[wrapped].data = keychain.item("fss.wrapped.good")!.data
+        keychain.items.removeAll { $0.account == "fss.wrapped.alone" }
+        for index in keychain.items.indices where ["mixed", "alone"].contains(keychain.items[index].account) {
+            keychain.items[index].data = Data([0x80]) + keychain.items[index].data // Never readable text.
+        }
+
+        XCTAssertEqual(storage.readAll(params: params(nil, enclave: true)).value as? [String: String], ["good": "c"])
+        XCTAssertEqual(storage.read(params: params("mixed", enclave: true)).status, errSecDecode)
+        XCTAssertEqual(storage.read(params: params("alone", enclave: true)).status, errSecDecode)
+    }
+
+    func testReadAllFailsWhileAnEnclaveKeyCannotBeUsed() {
+        assertStored(params(enclave: true, group: "TEAM.a"), "secret")
+
+        // The key is there but decrypts nothing at the moment, so the value may not be lost.
+        keychain.canDecrypt = false
+        var response = storage.readAll(params: params(nil, enclave: true, group: "TEAM.a"))
+        XCTAssertEqual(response.status, errSecDecode)
+        XCTAssertTrue(response.message?.contains("'key'") ?? false, response.message ?? "no message")
+        keychain.canDecrypt = true
+
+        // Looking up the key of the group fails, and there is no key without group.
+        keychain.failCopy = {
+            $0[kSecClass] as? String == kSecClassKey as String && $0[kSecAttrAccessGroup] != nil ? errSecInteractionNotAllowed : nil
+        }
+        response = storage.readAll(params: params(nil, enclave: true, group: "TEAM.a"))
+        XCTAssertEqual(response.status, errSecInteractionNotAllowed)
+        keychain.failCopy = { _ in nil }
+
+        // The same when another enclave key exists that belongs to other values.
+        assertStored(params("other", enclave: true), "other")
+        keychain.failCopy = {
+            $0[kSecClass] as? String == kSecClassKey as String && $0[kSecAttrAccessGroup] != nil ? errSecInteractionNotAllowed : nil
+        }
+        response = storage.readAll(params: params(nil, enclave: true, group: "TEAM.a"))
+        XCTAssertEqual(response.status, errSecInteractionNotAllowed)
     }
 
     func testSynchronizableWriteKeepsTheKeyOfAnOldEnclaveValue() throws {
