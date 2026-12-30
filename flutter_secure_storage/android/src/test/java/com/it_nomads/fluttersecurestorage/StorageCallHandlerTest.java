@@ -411,4 +411,19 @@ public class StorageCallHandlerTest {
         open.get();
         assertNull(call("read", biometric(), "k", null).get());
     }
+
+    @Test
+    public void containsKey_findsWhatOnlyABackupHolds() {
+        call("write", options(), "a", "1").get();
+        android.content.SharedPreferences.Editor data = store.data().edit();
+        for (Map.Entry<String, ?> entry : store.data().getAll().entrySet()) {
+            data.remove(entry.getKey()).putString(entry.getKey() + "_BACKUP", (String) entry.getValue());
+        }
+        data.commit();
+        store.context.getSharedPreferences("FlutterSecureStorageConfiguration:FlutterSecureStorage", 0)
+                .edit().putString("FlutterSecureStorageBackupStatus", "complete").commit();
+        restart();
+
+        assertEquals(true, call("containsKey", biometric(), "a", null).get());
+    }
 }

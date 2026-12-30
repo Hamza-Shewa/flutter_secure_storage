@@ -109,7 +109,7 @@ final class StorageCallHandler {
         FlutterSecureStorage store = store(config);
         if ("containsKey".equals(method) && FlutterSecureStorage.mayPrompt(context, config)) {
             store.initializeWithoutUnlocking(config);
-            if (!store.hasPendingLegacyData()) {
+            if (!store.mustBeOpenedToFindEntries()) {
                 reply.success(store.containsKey(storedKey(store, arguments)));
                 return;
             }

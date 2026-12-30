@@ -6,6 +6,7 @@ import static com.it_nomads.fluttersecurestorage.StoreHarness.options;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertNull;
+import static org.junit.Assert.assertThrows;
 import static org.junit.Assert.assertTrue;
 
 import android.content.Context;
@@ -155,5 +156,64 @@ public class LegacyPrefsRecoveryTest {
         FakeAndroidKeyStore.failExistingAesKeysWith(new InvalidKeyException("Unknown"));
         store.write(biometric(), "token", "new");
         assertEquals("new", store.read(biometric(), "token"));
+    }
+
+    private void deleteAll(String key) throws Exception {
+        store.restart();
+        store.storage.initializeWithoutUnlocking(new FlutterSecureStorageConfig(options()));
+        if (key == null) {
+            store.storage.deleteAll();
+        } else {
+            store.storage.delete(store.storage.addPrefixToKey(key));
+        }
+        store.restart();
+    }
+
+    @Test
+    public void failingMasterKey_doesNotHideTheOldValues() {
+        FakeAndroidKeyStore.failExistingAesKeysWith(new InvalidKeyException("Keystore busy"));
+        store.open(options()).failure();
+        store.open(biometric("requireBiometricsPerOperation", "true")).failure();
+
+        FakeAndroidKeyStore.failExistingAesKeysWith(null);
+        store.restart();
+        assertEquals("1", store.read(options(), "a"));
+    }
+
+    @Test
+    public void damagedKeyset_opensTheStoreWithoutTheOldValues() {
+        store.data().edit().putString(LegacyEncryptedPrefsMigration.VALUE_KEYSET_ALIAS, "00").commit();
+
+        assertNull(store.read(options(), "a"));
+        store.write(options(), "a", "new");
+        assertEquals("new", store.read(options(), "a"));
+    }
+
+    @Test
+    public void deleteAll_isTheWayOutOfAFailingMasterKey() throws Exception {
+        FakeAndroidKeyStore.failExistingAesKeysWith(new InvalidKeyException("Unknown"));
+        store.open(options()).failure();
+        deleteAll(null);
+
+        assertNull(store.read(options(), "a"));
+    }
+
+    @Test
+    public void deletedWhileTheMasterKeyIsHidden_staysDeleted() throws Exception {
+        FakeAndroidKeyStore.hideKeys(1000);
+        deleteAll(null);
+
+        FakeAndroidKeyStore.hideKeys(0);
+        assertNull(store.read(options(), "a"));
+    }
+
+    @Test
+    public void deleteThatCanNotReachTheOldValue_isAnError() throws Exception {
+        FakeAndroidKeyStore.failExistingAesKeysWith(new InvalidKeyException("Keystore busy"));
+        assertThrows(Exception.class, () -> deleteAll("a"));
+
+        FakeAndroidKeyStore.failExistingAesKeysWith(null);
+        deleteAll("a");
+        assertNull(store.read(options(), "a"));
     }
 }

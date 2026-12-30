@@ -6,11 +6,16 @@ import androidx.annotation.Nullable;
 
 import java.security.Key;
 import java.security.KeyStore;
+import java.security.SecureRandom;
+import java.util.Arrays;
+
+import javax.crypto.Cipher;
+import javax.crypto.spec.GCMParameterSpec;
 
 /** Keystore lookups that don't mistake an outage for a missing key. */
-final class KeystoreKeys {
+public final class KeystoreKeys {
 
-    static final long RETRY_DELAY_MS = 100;
+    public static final long RETRY_DELAY_MS = 100;
     private static final int LOOKUPS = 3;
 
     private KeystoreKeys() {}
@@ -26,7 +31,7 @@ final class KeystoreKeys {
      * Android 12 a Keystore that can't be reached also answers that there is no key.
      */
     @Nullable
-    static Key find(String alias) throws Exception {
+    public static Key find(String alias) throws Exception {
         for (int lookup = 1; ; lookup++) {
             KeyStore keyStore = open();
             Key key = keyStore.getKey(alias, null);
@@ -40,6 +45,23 @@ final class KeystoreKeys {
                 return null;
             }
             SystemClock.sleep(RETRY_DELAY_MS * lookup);
+        }
+    }
+
+    /** Whether the AES key under {@code alias}, which needs no authentication, decrypts what it encrypts. */
+    public static boolean aesKeyWorks(String alias) {
+        try {
+            byte[] probe = new byte[16];
+            new SecureRandom().nextBytes(probe);
+            Key key = open().getKey(alias, null);
+            Cipher encrypt = Cipher.getInstance("AES/GCM/NoPadding");
+            encrypt.init(Cipher.ENCRYPT_MODE, key);
+            byte[] encrypted = encrypt.doFinal(probe);
+            Cipher decrypt = Cipher.getInstance("AES/GCM/NoPadding");
+            decrypt.init(Cipher.DECRYPT_MODE, key, new GCMParameterSpec(128, encrypt.getIV()));
+            return Arrays.equals(probe, decrypt.doFinal(encrypted));
+        } catch (Exception e) {
+            return false;
         }
     }
 }

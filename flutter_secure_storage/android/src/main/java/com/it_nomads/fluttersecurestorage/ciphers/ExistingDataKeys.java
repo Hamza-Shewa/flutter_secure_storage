@@ -162,11 +162,16 @@ public final class ExistingDataKeys implements StorageCipher {
         if (rsa.works()) {
             return null;
         }
-        throw error;
+        throw StorageCipherFactory.explain(error, false);
     }
 
     private static SharedPreferences prefs(Context context, FlutterSecureStorageConfig config) {
         return context.getSharedPreferences(config.getEffectiveKeyStoragePrefsName(), Context.MODE_PRIVATE);
+    }
+
+    /** Whether any data key is stored that an RSA key protects. */
+    public static boolean areStored(Context context, FlutterSecureStorageConfig config) {
+        return !names(prefs(context, config)).isEmpty();
     }
 
     private static List<String> names(SharedPreferences prefs) {
@@ -245,7 +250,10 @@ public final class ExistingDataKeys implements StorageCipher {
         }
     }
 
-    /** Whether the OAEP key still protects a version 9 data key, see {@link #releaseBiometricAlias}. */
+    /**
+     * Whether the OAEP key still protects a version 9 data key, see {@link #releaseBiometricAlias}.
+     * Also true if that can't be checked.
+     */
     static boolean oaepKeyIsShared(Context context, FlutterSecureStorageConfig config) {
         SharedPreferences prefs = prefs(context, config);
         for (String name : names(prefs)) {
@@ -255,7 +263,8 @@ public final class ExistingDataKeys implements StorageCipher {
                     return true;
                 }
             } catch (Exception e) {
-                Log.w(TAG, "Could not check a stored data key", e);
+                Log.w(TAG, "Could not check a stored data key, keeping the key it may need", e);
+                return true;
             }
         }
         return false;

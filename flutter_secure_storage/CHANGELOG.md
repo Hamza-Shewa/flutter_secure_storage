@@ -16,6 +16,7 @@
 * **android:** `AndroidOptions(enforceBiometrics: true)` no longer compiles as a `const`, and otherwise fails an assertion in debug builds. With the default RSA key cipher this option never had an effect, so there was no authentication. Use `AndroidOptions.biometric(enforceBiometrics: true)`.
 * **android:** with `migrateOnAlgorithmChange: false`, a changed algorithm returns an error if a store with another `preferencesKeyPrefix` uses the same file, instead of deleting the data of both.
 * **android:** a biometric call that is made while the app is in the background returns an error on Android 9 to 11, where Android ignores the prompt. It used to wait forever and block every later call.
+* **android:** a store with `encryptedSharedPreferences` data of version 9 returns an error while that data can't be read, instead of opening empty. Data whose key is lost is still skipped, and `deleteAll()` gives the old data up.
 * **android:** `migrateWithBackup` no longer creates backups, because every migration is now saved in one step. Backups of older versions are still restored.
 * **darwin:** see the changelog of `flutter_secure_storage_darwin`. Among others, a write fails instead of storing a value with less protection than requested.
 * **windows:** see the changelog of `flutter_secure_storage_windows`. Data that can't be decrypted returns an error instead of being treated as an empty store.
@@ -30,6 +31,8 @@
 * **android:** migrate data of version 9 when upgrading straight to this version, both from the default options and from `encryptedSharedPreferences`
 * **android:** keep all data when a migration is cancelled, fails or is interrupted
 * **android:** finish a migration that version 11.2.0 or older left unfinished, instead of deleting the data that was already converted
+* **android:** find the biometric key of a store that switched from `storageNamespace` to `sharedPreferencesName`, also when another store has a key there
+* **android:** losing the key of one store no longer deletes the key of another
 * **android:** keep the data when the Keystore or the biometric hardware is unavailable for a moment, or a key has no certificate
 * **android:** recognise a corrupted key on every Android version
 * **android:** `deleteAll()` gets a store working again whose key keeps failing, also with `resetOnError: false`
@@ -44,7 +47,7 @@
 * **android:** show one prompt when several calls are made at once, and dismiss it when the engine is destroyed
 * **android:** add biometric protection to a store that was created before the user enrolled biometrics
 * **android:** don't bring back deleted values from backups or version 9 data
-* **android:** `checkUpgradeStatus()` reports data as `ok` when it can still be decrypted, whatever the stored markers say
+* **android:** `checkUpgradeStatus()` reports data as `ok` when it can still be decrypted, whatever the stored markers say, and tells when `migrateOnAlgorithmChange: false` is going to delete it
 * **web:** see the changelog of `flutter_secure_storage_web`. Among others, values written at the same time on first use can all be read again.
 
 ## [11.2.0](https://github.com/juliansteenbakker/flutter_secure_storage/compare/flutter_secure_storage-v11.1.1...flutter_secure_storage-v11.2.0) (2026-09-16)

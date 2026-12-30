@@ -53,8 +53,6 @@ public final class UpgradeInspector {
     // don't clear, so it outlives the data it describes.
     static final String DISCARDED_MARKER_KEY = "FlutterSecureStorageLegacyDataDiscarded";
 
-    private static final String BACKUP_SUFFIX = MigrationBackup.BACKUP_SUFFIX;
-
     private UpgradeInspector() {}
 
     /** Records that unreadable data was deleted, for the next {@link #inspect}. */
@@ -84,10 +82,13 @@ public final class UpgradeInspector {
         );
 
         String keyPrefix = config.getSharedPreferencesKeyPrefix();
+        Map<String, String> backups =
+                new StoreMigration(context, config, dataPrefs, configSource, null).backups();
         List<String> values = new ArrayList<>();
         for (Map.Entry<String, ?> entry : dataPrefs.getAll().entrySet()) {
             String key = entry.getKey();
-            if (entry.getValue() instanceof String && key.startsWith(keyPrefix + "_") && !key.endsWith(BACKUP_SUFFIX)) {
+            boolean isSecondCopy = backups.containsKey(key) && dataPrefs.contains(backups.get(key));
+            if (entry.getValue() instanceof String && key.startsWith(keyPrefix + "_") && !isSecondCopy) {
                 values.add((String) entry.getValue());
             }
         }
@@ -105,16 +106,17 @@ public final class UpgradeInspector {
         String savedStorageAlgorithm = savedAlgorithms[1];
         boolean hasMarkers = savedKeyAlgorithm != null && savedStorageAlgorithm != null;
 
+        boolean willDelete = willDeleteOnAlgorithmChange(context, config, dataPrefs, configSource, savedAlgorithms);
+
         // Whatever the markers say: older versions could leave them missing or wrong.
         ExistingDataKeys keys = ExistingDataKeys.load(context, config);
         int readable = countReadable(keys, values);
         if (readable == entryCount) {
             if (countReadable(ExistingDataKeys.loadOwn(context, config), values) < entryCount) {
-                return status(STATE_OK, REASON_PENDING_NAMESPACE_RECOVERY, entryCount, false,
+                return status(STATE_OK, REASON_PENDING_NAMESPACE_RECOVERY, entryCount, willDelete,
                         "Key material is at the pre-namespace-switch location; the next "
                                 + "initialize() call will relocate it automatically.");
             }
-            boolean willDelete = willDeleteOnAlgorithmChange(context, config, dataPrefs, configSource);
             return status(STATE_OK, REASON_NONE, entryCount, willDelete, willDelete
                     ? "Stored data is readable, but migrateOnAlgorithmChange=false deletes it because the algorithm changed."
                     : "Stored data is readable.");
@@ -123,14 +125,14 @@ public final class UpgradeInspector {
         boolean isBiometric = StoreMigration.parse(savedKeyAlgorithm) == KeyCipherAlgorithm.AES_GCM_NoPadding;
         if (isBiometric || (readable == 0 && new KeyCipherImplementationAES23(context, config).hasAppKey())) {
             // Decrypting would trigger a biometric prompt, which a preflight must not.
-            return status(STATE_UNKNOWN, REASON_AUTHENTICATION_REQUIRED, entryCount, false,
+            return status(STATE_UNKNOWN, REASON_AUTHENTICATION_REQUIRED, entryCount, willDelete,
                     "Stored data is behind user authentication, so it was not read.");
         }
 
         boolean isLost = keys.failure() == null
                 || FailureClassifier.classify(keys.failure()) == FailureClassifier.Verdict.KEY_LOST;
         if (!isLost) {
-            return status(STATE_LEGACY_DATA_UNREADABLE, REASON_DECRYPT_FAILED, entryCount, false,
+            return status(STATE_LEGACY_DATA_UNREADABLE, REASON_DECRYPT_FAILED, entryCount, willDelete,
                     "The key of the stored data can't be used right now: " + keys.failure().getMessage());
         }
         if (!keys.isEmpty()) {
@@ -155,13 +157,14 @@ public final class UpgradeInspector {
     }
 
     private static boolean willDeleteOnAlgorithmChange(Context context, FlutterSecureStorageConfig config,
-                                                       SharedPreferences dataPrefs, NamespacedConfigSource configSource) {
+                                                       SharedPreferences dataPrefs, NamespacedConfigSource configSource,
+                                                       String[] savedAlgorithms) {
         if (config.shouldMigrateOnAlgorithmChange() || !config.shouldDeleteOnFailure()) {
             return false;
         }
         try {
             StoreMigration migration = new StoreMigration(context, config, dataPrefs, configSource,
-                    new StorageCipherFactory(configSource, config.getPrefOptionKeyCipherAlgorithm(),
+                    new StorageCipherFactory(savedAlgorithms, config.getPrefOptionKeyCipherAlgorithm(),
                             config.getPrefOptionStorageCipherAlgorithm(), config));
             return !migration.hasForeignEntries() && migration.needsNewKey();
         } catch (IllegalArgumentException e) {
