@@ -460,4 +460,60 @@ public class KeyRecoveryTest {
         assertEquals("secret", store.read(STRONG, "token"));
         assertTrue(FakeAndroidKeyStore.onlyAesSpec().isUserAuthenticationRequired());
     }
+
+    // ---- A reset that doesn't help ----
+
+    @Test
+    public void newKeyFailsAfterAReset_saysThatTheDataIsGone() {
+        store.write(biometric(), "token", "secret");
+        store.restart();
+        store.write(options("sharedPreferencesName", "Other"), "k", "v");
+        Set<String> aliases = new HashSet<>(FakeAndroidKeyStore.aliases());
+
+        store.restart();
+        FakeAndroidKeyStore.invalidateAuthBoundKeys();
+        InvalidKeyException newKeyFailure = new InvalidKeyException("Keystore operation failed");
+        FakeAndroidKeyStore.failNewAesKeysWith(newKeyFailure);
+        Exception error = store.open(biometric()).failure();
+
+        assertTrue(error.toString(), error.getMessage().startsWith("STORAGE_RESET_FAILED: "));
+        assertSame(newKeyFailure, error.getCause());
+        assertFalse(store.data().contains(PREFIX + "_token"));
+        assertEquals(aliases, FakeAndroidKeyStore.aliases());
+
+        // Nothing is left to delete now, so it must not be reported again.
+        assertSame(newKeyFailure, store.open(biometric()).failure());
+
+        FakeAndroidKeyStore.failNewAesKeysWith(null);
+        store.write(biometric(), "token", "new");
+        assertEquals("new", store.read(biometric(), "token"));
+        store.restart();
+        assertEquals("v", store.read(options("sharedPreferencesName", "Other"), "k"));
+    }
+
+    @Test
+    public void refusedPromptAfterAReset_isReportedAsSuch() {
+        store.write(biometric(), "token", "secret");
+
+        store.restart();
+        FakeAndroidKeyStore.invalidateAuthBoundKeys();
+        store.prompt.failNextWith(FakePrompt.USER_CANCELED);
+
+        assertTrue(store.open(biometric()).failure() instanceof BiometricAuthException);
+    }
+
+    @Test
+    public void failureWithoutResetOnError_isNotAReset() {
+        Map<String, Object> options = biometric("resetOnError", "false");
+        store.write(options, "token", "secret");
+        String key = store.keys().getString(BIOMETRIC_WRAPPED_KEY, null);
+
+        store.restart();
+        FakeAndroidKeyStore.invalidateAuthBoundKeys();
+        String message = String.valueOf(store.open(options).failure().getMessage());
+
+        assertFalse(message, message.startsWith("STORAGE_RESET_FAILED"));
+        assertTrue(store.data().contains(PREFIX + "_token"));
+        assertEquals(key, store.keys().getString(BIOMETRIC_WRAPPED_KEY, null));
+    }
 }

@@ -53,6 +53,8 @@ public class FlutterSecureStorage {
     private StorageCipher storageCipher;
     // What the store looked like when it was opened, or null while it isn't open.
     private List<Object> openedState;
+    // Whether opening the store has just deleted all its data.
+    private boolean emptied;
     // Whether this instance already asked for the extra prompt that replaces an old key.
     private boolean triedToReplaceOldKey;
 
@@ -197,6 +199,7 @@ public class FlutterSecureStorage {
 
     private void use(FlutterSecureStorageConfig config) {
         this.config = config;
+        emptied = false;
         preferences = context.getSharedPreferences(config.getEffectiveDataPrefsName(), Context.MODE_PRIVATE);
         configSource = new NamespacedConfigSource(context, config.getEffectiveDataPrefsName());
     }
@@ -281,6 +284,7 @@ public class FlutterSecureStorage {
         if (storageCipher != null) {
             callback.onSuccess(storageCipher);
         } else {
+            emptied = false;
             unlock(callback, true);
         }
     }
@@ -294,11 +298,18 @@ public class FlutterSecureStorage {
         unlockCurrent(orElse(callback, e -> {
             KeyCipherAlgorithm algorithm = storageCipherFactory.getCurrentKeyAlgorithm();
             if (!mayReset || !canStartOver(e)) {
-                throw e;
+                throw emptied ? resetFailed(e) : e;
             }
             startOver(algorithm, e);
             unlock(callback, false);
         }));
+    }
+
+    /** Tells that the data is gone, unless the user only has to answer the prompt or set it up. */
+    private static Exception resetFailed(Exception e) {
+        return e instanceof BiometricAuthException || e instanceof BiometricUnavailableException ? e
+                : new Exception("STORAGE_RESET_FAILED: All data was deleted, but the new key can't be used either ("
+                        + e + ").", e);
     }
 
     private void unlockCurrent(SecurePreferencesCallback<StorageCipher> callback) {
@@ -464,6 +475,7 @@ public class FlutterSecureStorage {
         if (!keys.isEmpty()) {
             UpgradeInspector.markDiscarded(configSource);
             deleteEntries(keys);
+            emptied = ownKeys().isEmpty();
         }
     }
 
