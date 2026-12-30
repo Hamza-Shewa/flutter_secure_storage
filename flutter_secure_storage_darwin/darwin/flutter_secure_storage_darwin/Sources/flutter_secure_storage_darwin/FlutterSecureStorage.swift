@@ -80,6 +80,8 @@ struct FlutterSecureStorageResponse {
 struct OSSecError: Error {
     var status: OSStatus // The error code from the keychain.
     var message: String?
+    /// True only when the value is proven to be unreadable for ever, not when it may be temporary.
+    var isValueLost = false
 }
 
 // MARK: - Keychain access
@@ -93,6 +95,9 @@ protocol KeychainClient {
 
     /// Creates a private key from `SecKeyCreateRandomKey` attributes.
     func createKey(_ attributes: [CFString: Any]) throws -> SecKey
+
+    /// Decrypts data that was encrypted with ECIES for the public key of a private key.
+    func decrypt(_ data: Data, with privateKey: SecKey) throws -> Data
 
     /// Whether this device has a Secure Enclave the app can use.
     var isSecureEnclaveAvailable: Bool { get }
@@ -131,6 +136,16 @@ struct SystemKeychainClient: KeychainClient {
             throw OSSecError(status: errSecParam, message: error?.takeRetainedValue().localizedDescription)
         }
         return key
+    }
+
+    func decrypt(_ data: Data, with privateKey: SecKey) throws -> Data {
+        var error: Unmanaged<CFError>?
+        guard let decrypted = SecKeyCreateDecryptedData(
+            privateKey, .eciesEncryptionCofactorX963SHA256AESGCM, data as CFData, &error
+        ) as Data? else {
+            throw OSSecError(status: errSecDecode, message: error?.takeRetainedValue().localizedDescription)
+        }
+        return decrypted
     }
 
     var isSecureEnclaveAvailable: Bool {
@@ -194,11 +209,12 @@ enum EnclaveEnvelope {
     }
 
     static func decode(_ data: Data) throws -> (wrappedKey: Data, sealed: Data) {
-        let malformed = OSSecError(status: errSecDecode, message: "The Secure Enclave item is damaged or was written by a newer plugin version.")
-        guard matches(data) else { throw malformed }
-        var rest = data.dropFirst(magic.count)
-        guard rest.first == version else { throw malformed }
-        rest = rest.dropFirst()
+        let malformed = OSSecError(status: errSecDecode, message: "The Secure Enclave item is damaged.", isValueLost: true)
+        guard matches(data), let storedVersion = data.dropFirst(magic.count).first else { throw malformed }
+        guard storedVersion == version else {
+            throw OSSecError(status: errSecDecode, message: "The Secure Enclave item was written by a newer plugin version.")
+        }
+        var rest = data.dropFirst(magic.count + 1)
         guard rest.count >= 4 else { throw malformed }
         var length = 0
         for byte in rest.prefix(4) {
@@ -573,7 +589,7 @@ class FlutterSecureStorage {
             plaintext = item.data
         }
         guard let value = String(data: plaintext, encoding: .utf8) else {
-            throw OSSecError(status: errSecDecode, message: "The stored value is not readable text. Its encryption key may be missing.")
+            throw OSSecError(status: errSecDecode, message: "The stored value is not readable text. Its encryption key is missing.", isValueLost: true)
         }
         return value
     }
@@ -667,11 +683,20 @@ class FlutterSecureStorage {
         guard SecKeyIsAlgorithmSupported(privateKey, .decrypt, algorithm) else {
             throw OSSecError(status: errSecUnimplemented, message: "ECIES not supported for decryption")
         }
-        var error: Unmanaged<CFError>?
-        guard let decrypted = SecKeyCreateDecryptedData(privateKey, algorithm, wrappedData as CFData, &error) as Data? else {
-            throw OSSecError(status: errSecDecode, message: error?.takeRetainedValue().localizedDescription)
+        do {
+            return try keychain.decrypt(wrappedData, with: privateKey)
+        } catch {
+            // The error does not tell a wrong key from one that can't be used right now, for example
+            // because the device is locked. If the key works for new data, it is the wrong one.
+            var failure = asOSSecError(error)
+            let probe = Data("probe".utf8)
+            if let publicKey = SecKeyCopyPublicKey(privateKey),
+               let wrappedProbe = try? wrapSymmetricKey(probe, using: publicKey),
+               let unwrappedProbe = try? keychain.decrypt(wrappedProbe, with: privateKey) {
+                failure.isValueLost = unwrappedProbe == probe
+            }
+            throw failure
         }
-        return decrypted
     }
 
     /// Unwraps an AES key with the private key of the configured access group, the group the item
@@ -684,15 +709,16 @@ class FlutterSecureStorage {
         }
         groups.append(nil)
 
-        var failure = OSSecError(status: errSecDecode, message: "The Secure Enclave key for this value no longer exists.")
+        var failure = OSSecError(status: errSecDecode, message: "The Secure Enclave key for this value no longer exists.", isValueLost: true)
         for group in groups {
             do {
                 if let privateKey = try findEnclavePrivateKey(service: params.service, accessGroup: group) {
                     return try unwrapSymmetricKey(wrappedKey, using: privateKey)
                 }
-            } catch let error as OSSecError {
+            } catch let error as OSSecError where failure.isValueLost {
+                // Keep the first failure that may be temporary: that key may be the right one.
                 failure = error
-            }
+            } catch {}
         }
         throw failure
     }
@@ -706,7 +732,7 @@ class FlutterSecureStorage {
         do {
             return try AES.GCM.open(AES.GCM.SealedBox(combined: sealed), using: SymmetricKey(data: keyData))
         } catch {
-            throw OSSecError(status: errSecDecode, message: "The value could not be decrypted: \(error)")
+            throw OSSecError(status: errSecDecode, message: "The value could not be decrypted: \(error)", isValueLost: true)
         }
     }
 
@@ -780,8 +806,10 @@ class FlutterSecureStorage {
 
     /// Reads all items from the keychain matching the query parameters.
     ///
-    /// Fails when any of the queries fails, or when a Secure Enclave value cannot be decrypted. A
-    /// partial result would look as if the missing items do not exist.
+    /// Fails when any of the queries fails, or when a Secure Enclave value cannot be decrypted right
+    /// now: a partial result would look as if the missing items do not exist. Values that are proven
+    /// to be lost are left out, because one of them would otherwise block all others for ever.
+    /// `read` still reports them.
     internal func readAll(params: KeychainQueryParameters) -> FlutterSecureStorageResponse {
         return respond {
             var results: [String: String] = [:]
@@ -812,6 +840,7 @@ class FlutterSecureStorage {
                         do {
                             results[key] = try value(of: stored, account: key, params: scope)
                         } catch let error as OSSecError {
+                            if error.isValueLost { continue }
                             throw OSSecError(status: error.status, message: "Could not read '\(key)'. \(error.message ?? "")")
                         }
                     }

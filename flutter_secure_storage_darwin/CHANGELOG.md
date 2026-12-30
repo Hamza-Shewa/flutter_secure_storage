@@ -10,7 +10,7 @@
 * **darwin:** `AccessControlFlag.watch` is no longer silently ignored. It is applied on iOS 18 and macOS 10.15 or newer, and is an error on older versions.
 * **darwin:** `groupId` is now used on macOS when the data protection keychain is on. Items that were written while it was ignored are in the app's default access group. They are still found with `groupId`, and move to that group when they are written. The app needs the group in its macOS `keychain-access-groups` entitlement, otherwise every call fails with `errSecMissingEntitlement`.
 * **darwin:** reading a Secure Enclave value that cannot be decrypted returns an error instead of `null`. Values stored without the Secure Enclave can be read with `useSecureEnclave: true`, which used to return `null`.
-* **darwin:** `readAll` returns an error when a part of the items cannot be read, for example because the device is locked, instead of leaving them out.
+* **darwin:** `readAll` returns an error when a part of the items cannot be read, for example because the device is locked, instead of leaving them out. Only Secure Enclave values that can never be decrypted again, such as after a restore on another device, are still left out. `read` returns an error for those.
 * **darwin:** overwriting an item that is protected by `accessControlFlags` or `useSecureEnclave` can now show the authentication prompt. The item is updated in place, while it used to be deleted and added again. If the prompt is cancelled, the write fails and the old value stays.
 * **darwin:** authentication is no longer skipped when the device was unlocked in the last 30 seconds. One call still prompts once for all the items it needs.
 

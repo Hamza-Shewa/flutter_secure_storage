@@ -69,7 +69,8 @@ Items from older versions are still found: when `groupId` is set, the default gr
 - `AccessControlFlag.watch` needs iOS 18 or macOS 10.15. On iOS the app must also be built with Xcode 16 or newer.
 - When you add or change flags, existing items get them the next time they are written.
 - `useSecureEnclave` always uses access control (`userPresence` by default) and ignores `synchronizable`. On macOS it also needs `usesDataProtectionKeychain: true`. Without a Secure Enclave, as on some simulators and older Macs, the value is stored in the Keychain with the same access control.
-- Secure Enclave keys never leave the device. A value that was restored on another device cannot be decrypted, and reading it gives an error.
+- Secure Enclave keys never leave the device. A value that was restored on another device cannot be decrypted: `read` gives an error for it, and `containsKey` still returns `true`. Write or delete the key to solve it.
+- `readAll` fails when something cannot be read right now, for example because the device is locked or the prompt was cancelled. It only leaves out Secure Enclave values that are proven to be lost, because their key is gone or their data is damaged. Otherwise one of them would block all other values for ever.
 - Overwriting an item that is protected by access control can show the biometric or passcode prompt, because the item is updated in place.
 - A failed write never deletes the existing item.
 - A value stored with `biometryCurrentSet` is lost when the enrolled biometrics change. By Apple's published source, the item then reads as missing and the next write replaces it. This has not been tested on a device: if writing such a key keeps failing, call `delete` for it first.
