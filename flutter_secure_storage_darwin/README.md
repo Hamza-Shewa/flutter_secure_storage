@@ -56,6 +56,12 @@ If you use `accessControlFlags` or `useSecureEnclave`, add a reason for using Fa
 <string>Used to unlock your saved data.</string>
 ```
 
+### macOS: `groupId`
+
+Versions up to 0.4.3 ignored `groupId` on macOS and stored items in the app's default access group. This version uses it. The app must list the group in `keychain-access-groups` for macOS too, or every call fails with `errSecMissingEntitlement` (-34018).
+
+Items from older versions are still found: when `groupId` is set, the default group is searched after the configured one, and `delete` and `deleteAll` cover both. The next write of a key moves it to the configured group. If a storage with `groupId` and one without it must hold different values on macOS, give them different `accountName`s.
+
 ## Access control and Secure Enclave
 
 - A write either applies the requested `accessControlFlags` or fails and leaves the existing value as it was. It never stores a value with less protection than requested.
