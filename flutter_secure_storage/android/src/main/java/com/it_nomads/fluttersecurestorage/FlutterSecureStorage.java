@@ -17,6 +17,7 @@ import com.it_nomads.fluttersecurestorage.ciphers.StorageCipher;
 import com.it_nomads.fluttersecurestorage.ciphers.StorageCipherFactory;
 import com.it_nomads.fluttersecurestorage.ciphers.StorageCipherImplementationAES23;
 
+import java.io.File;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
@@ -403,9 +404,42 @@ public class FlutterSecureStorage {
             return config.shouldDeleteOnFailure() || ownKeys().isEmpty();
         }
         // With nothing stored there is nothing to lose. That is how an app recovers from a key
-        // that keeps failing for an unknown reason: it calls deleteAll(). Stores with another key
-        // prefix are in the same file and use the same key, so they must be empty too.
-        return verdict == FailureClassifier.Verdict.UNKNOWN && !StoreMigration.hasEntries(preferences);
+        // that keeps failing for any reason: it calls deleteAll(). Stores with another key prefix
+        // are in the same file and use the same key, so they must be empty too. A prompt that was
+        // refused says that the key works.
+        return !(failure instanceof BiometricAuthException)
+                && !StoreMigration.hasEntries(preferences)
+                && !isKeyUsedByAnotherFile(storageCipherFactory.getCurrentKeyAlgorithm());
+    }
+
+    /** Whether replacing the key would lose another store's data. Without a storageNamespace they share one. */
+    private boolean isKeyUsedByAnotherFile(KeyCipherAlgorithm algorithm) {
+        if (config.hasStorageNamespace()
+                || StorageCipherFactory.readWrappedKey(context, config, algorithm) == null) {
+            return false;
+        }
+        String[] files = new File(context.getDataDir(), "shared_prefs").list();
+        if (files == null) {
+            return true;
+        }
+        for (String file : files) {
+            String name = file.replaceFirst("\\.xml(\\.bak)?$", "");
+            if (name.equals(config.getEffectiveDataPrefsName())) {
+                continue;
+            }
+            SharedPreferences data = context.getSharedPreferences(name, Context.MODE_PRIVATE);
+            NamespacedConfigSource markers = new NamespacedConfigSource(context, name);
+            // Older versions had no config file per store. Then the key prefix gives it away.
+            boolean isStore = markers.getAll().isEmpty()
+                    ? !entriesOf(data).isEmpty() : StoreMigration.hasEntries(data);
+            KeyCipherAlgorithm saved = StoreMigration.savedKeyAlgorithm(data, markers);
+            boolean hasOwnKey = StorageCipherFactory.readWrappedKey(
+                    context, config.withStorageNamespace(name), algorithm) != null;
+            if (isStore && !hasOwnKey && (saved == null || saved == algorithm)) {
+                return true;
+            }
+        }
+        return false;
     }
 
     /** Deletes the lost key and this store's data, which nothing can decrypt any more. */
@@ -570,8 +604,12 @@ public class FlutterSecureStorage {
     }
 
     private List<String> ownKeys() {
+        return entriesOf(preferences);
+    }
+
+    private List<String> entriesOf(SharedPreferences data) {
         List<String> keys = new ArrayList<>();
-        for (String key : preferences.getAll().keySet()) {
+        for (String key : data.getAll().keySet()) {
             if (key.startsWith(entryPrefix())) {
                 keys.add(key);
             }

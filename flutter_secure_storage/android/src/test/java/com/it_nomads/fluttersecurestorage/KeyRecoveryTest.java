@@ -168,6 +168,82 @@ public class KeyRecoveryTest {
         assertFalse(FakeAndroidKeyStore.onlyAesSpec().isUnlockedDeviceRequired());
     }
 
+    // ---- deleteAll() as the way out ----
+
+    @Test
+    public void temporaryFailureThatStays_isLeftBehindByDeleteAll() throws Exception {
+        store.write(biometric(), "token", "secret");
+        store.restart();
+        FakeAndroidKeyStore.failExistingAesKeysWith(new UserNotAuthenticatedException());
+        store.open(biometric()).failure();
+
+        deleteAll(biometric());
+        store.write(biometric(), "token", "new");
+
+        store.restart();
+        assertEquals("new", store.read(biometric(), "token"));
+    }
+
+    @Test
+    public void refusedPrompt_neverReplacesTheKeyOfAnEmptyStore() {
+        store.open(biometric()).get();
+        String key = store.keys().getString(BIOMETRIC_WRAPPED_KEY, null);
+
+        store.restart();
+        store.prompt.failNextWith(FakePrompt.USER_CANCELED);
+        store.open(biometric()).failure();
+
+        assertNotNull(key);
+        assertEquals(key, store.keys().getString(BIOMETRIC_WRAPPED_KEY, null));
+    }
+
+    @Test
+    public void failingKey_isNotReplacedWhileAStoreInAnotherFileUsesIt() throws Exception {
+        for (boolean hasConfigFile : new boolean[] {true, false}) {
+            // With a config file, any key prefix is recognised.
+            Map<String, Object> other = biometric("sharedPreferencesName", "Other" + hasConfigFile,
+                    "preferencesKeyPrefix", hasConfigFile ? "custom" : PREFIX);
+            store.restart();
+            store.write(other, "k", "v");
+            if (!hasConfigFile) {
+                // Version 10.0 kept the markers of every store in one global file.
+                store.context.getSharedPreferences("FlutterSecureStorageConfiguration:Otherfalse", Context.MODE_PRIVATE)
+                        .edit().clear().commit();
+                store.context.getSharedPreferences("Othertrue", Context.MODE_PRIVATE).edit().clear().commit();
+                store.context.getSharedPreferences("FlutterSecureStorageConfiguration", Context.MODE_PRIVATE).edit()
+                        .putString("FlutterSecureSAlgorithmKey", StoreHarness.BIOMETRIC)
+                        .putString("FlutterSecureSAlgorithmStorage", "AES_GCM_NoPadding").commit();
+            }
+            store.restart();
+            FakeAndroidKeyStore.failAesInitWith(new InvalidKeyException("Keystore operation failed"));
+            store.open(biometric()).failure();
+
+            FakeAndroidKeyStore.failAesInitWith(null);
+            store.restart();
+            assertEquals("v", store.read(other, "k"));
+        }
+    }
+
+    @Test
+    public void failingKey_isReplacedWhenOtherStoresHaveTheirOwnKeys() {
+        store.write(biometric("storageNamespace", "ns"), "k", "v");
+        store.restart();
+        store.write(options("sharedPreferencesName", "Rsa"), "k", "v");
+        store.restart();
+        store.open(biometric()).get();
+
+        store.restart();
+        FakeAndroidKeyStore.failExistingAesKeysWith(new UserNotAuthenticatedException());
+        store.write(biometric(), "token", "new");
+        assertEquals("new", store.read(biometric(), "token"));
+
+        FakeAndroidKeyStore.failExistingAesKeysWith(null);
+        store.restart();
+        assertEquals("v", store.read(biometric("storageNamespace", "ns"), "k"));
+        store.restart();
+        assertEquals("v", store.read(options("sharedPreferencesName", "Rsa"), "k"));
+    }
+
     // ---- Keys that only seem to be missing ----
 
     @Test
