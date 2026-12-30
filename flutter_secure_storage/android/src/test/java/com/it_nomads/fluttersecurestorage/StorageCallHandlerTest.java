@@ -18,6 +18,7 @@ import org.robolectric.RobolectricTestRunner;
 import org.robolectric.annotation.Config;
 
 import java.io.File;
+import java.lang.ref.WeakReference;
 import java.security.InvalidKeyException;
 import java.security.KeyStoreException;
 import java.util.HashMap;
@@ -47,6 +48,7 @@ public class StorageCallHandlerTest {
     }
 
     private StoreHarness store;
+    private OperationQueue queue;
     private StorageCallHandler handler;
 
     @Before
@@ -61,10 +63,26 @@ public class StorageCallHandlerTest {
     }
 
     private void restart() {
-        handler = new StorageCallHandler(store.context, store.prompt);
+        queue = new OperationQueue();
+        handler = new StorageCallHandler(store.context, store.prompt, queue);
+    }
+
+    /** The engine is replaced, the process and the operations in it stay. */
+    private void restartKeepingQueue() {
+        handler = new StorageCallHandler(store.context, store.prompt, queue);
+    }
+
+    /** Another Flutter engine in the same process. */
+    private StorageCallHandler secondEngine(FakePrompt prompt) {
+        return new StorageCallHandler(store.context, prompt, queue);
     }
 
     private Answer call(String method, Map<String, Object> options, String key, String value) {
+        return call(handler, method, options, key, value);
+    }
+
+    private static Answer call(StorageCallHandler handler, String method, Map<String, Object> options,
+                               String key, String value) {
         Map<String, Object> arguments = new HashMap<>();
         arguments.put("options", options);
         arguments.put("key", key);
@@ -275,5 +293,122 @@ public class StorageCallHandlerTest {
         write.get();
         delete.get();
         assertNull(call("read", other, "token", null).get());
+    }
+
+    @Test
+    public void migrationInOneEngine_keepsWhatAnotherEngineChanges() {
+        for (String key : new String[] {"changed", "deleted", "kept"}) {
+            call("write", options(), key, "old").get();
+        }
+        restart();
+        StorageCallHandler background = secondEngine(new FakePrompt());
+        store.prompt.holdNext();
+        Answer migrating = call("read", biometric(), "kept", null);
+        Answer write = call(background, "write", biometric(), "changed", "new");
+        Answer delete = call(background, "delete", biometric(), "deleted", null);
+        store.prompt.finishHeld();
+
+        assertEquals("old", migrating.get());
+        write.get();
+        delete.get();
+        assertEquals(Map.of("changed", "new", "kept", "old"), call("readAll", biometric()).get());
+        assertEquals(Map.of("changed", "new", "kept", "old"),
+                call(background, "readAll", biometric(), null, null).get());
+    }
+
+    @Test
+    public void deleteAllInAnotherEngine_isNotUndoneByAMigration() {
+        call("write", options(), "token", "secret").get();
+        restart();
+        StorageCallHandler background = secondEngine(new FakePrompt());
+        store.prompt.holdNext();
+        Answer migrating = call("read", biometric(), "token", null);
+        Answer deleteAll = call(background, "deleteAll", biometric(), null, null);
+        store.prompt.finishHeld();
+
+        migrating.get();
+        deleteAll.get();
+        assertEquals(Map.of(), call("readAll", biometric()).get());
+        assertFalse(store.data().contains(PREFIX + "_token"));
+    }
+
+    @Test
+    public void enginesPromptOneAtATime_andEachUnlocksForItself() {
+        FakePrompt otherPrompt = new FakePrompt();
+        StorageCallHandler other = secondEngine(otherPrompt);
+        store.prompt.holdNext();
+        Answer first = call("write", biometric(), "k", "1");
+        Answer second = call(other, "read", biometric(), "k", null);
+        assertEquals(0, otherPrompt.shown.size());
+        store.prompt.finishHeld();
+
+        first.get();
+        assertEquals("1", second.get());
+        assertEquals(1, otherPrompt.shown.size());
+    }
+
+    @Test
+    public void closingAnEngine_leavesThePromptAndCallsOfTheOthers() {
+        FakePrompt otherPrompt = new FakePrompt();
+        StorageCallHandler other = secondEngine(otherPrompt);
+        store.prompt.holdNext();
+        Answer open = call("write", biometric(), "k", "1");
+        Answer dropped = call(other, "write", biometric(), "k", "2");
+        Answer waiting = call("read", biometric(), "k", null);
+        other.close();
+
+        assertEquals(0, open.replies);
+        store.prompt.finishHeld();
+        open.get();
+        assertEquals("1", waiting.get());
+        assertEquals(0, dropped.replies);
+        assertEquals(0, otherPrompt.shown.size());
+    }
+
+    @Test
+    public void closingAnEngineWithAnOpenPrompt_letsTheOthersContinue() {
+        StorageCallHandler other = secondEngine(new FakePrompt());
+        store.prompt.holdNext();
+        call("write", biometric(), "k", "1");
+        Answer waiting = call(other, "write", biometric(), "k", "2");
+        handler.close();
+
+        waiting.get();
+        assertEquals("2", call(other, "read", biometric(), "k", null).get());
+    }
+
+    @Test
+    public void closingAnEngine_finishesAcceptedCallsThatNeedNoPrompt() {
+        call("write", biometric(), "token", "secret").get();
+        StorageCallHandler other = secondEngine(new FakePrompt());
+        restartKeepingQueue();
+        store.prompt.holdNext();
+        // Moves the store back to a key without biometrics, which needs the old key once more.
+        Answer migrating = call("read", options(), "token", null);
+        call(other, "write", options(), "added", "1");
+        call(other, "delete", options(), "token", null);
+        other.close();
+        store.prompt.finishHeld();
+
+        assertEquals("secret", migrating.get());
+        assertEquals(Map.of("added", "1"), call("readAll", options()).get());
+    }
+
+    @Test
+    public void closedEngine_isNotReferencedByCallsThatStillWait() throws Exception {
+        store.prompt.holdNext();
+        Answer open = call("write", biometric(), "k", "1");
+        StorageCallHandler other = secondEngine(new FakePrompt());
+        WeakReference<Answer> waiting = new WeakReference<>(call(other, "delete", biometric(), "k", null));
+        other.close();
+
+        for (int i = 0; i < 50 && waiting.get() != null; i++) {
+            System.gc();
+            Thread.sleep(10);
+        }
+        assertNull(waiting.get());
+        store.prompt.finishHeld();
+        open.get();
+        assertNull(call("read", biometric(), "k", null).get());
     }
 }

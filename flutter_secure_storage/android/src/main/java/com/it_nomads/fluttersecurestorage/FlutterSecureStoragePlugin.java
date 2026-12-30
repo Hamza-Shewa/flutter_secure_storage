@@ -22,18 +22,28 @@ public class FlutterSecureStoragePlugin implements MethodCallHandler, FlutterPlu
     private static final String TAG = "FlutterSecureStoragePlugin";
     private MethodChannel channel;
     private StorageCallHandler callHandler;
-    private HandlerThread workerThread;
-    private Handler workerThreadHandler;
+
+    /**
+     * One thread and queue for the whole process. The app and a background message handler, for
+     * example, each have an engine with its own plugin instance, but share the files and keys.
+     */
+    private static final class Worker {
+        static final OperationQueue QUEUE = new OperationQueue();
+        static final Handler HANDLER = start();
+
+        private static Handler start() {
+            HandlerThread thread = new HandlerThread("com.it_nomads.fluttersecurestorage.worker");
+            thread.start();
+            return new Handler(thread.getLooper());
+        }
+    }
 
     public void initInstance(BinaryMessenger messenger, Context context) {
         try {
-            workerThread = new HandlerThread("com.it_nomads.fluttersecurestorage.worker");
-            workerThread.start();
-            workerThreadHandler = new Handler(workerThread.getLooper());
             Context applicationContext = context.getApplicationContext();
             // Prompt results continue on the worker thread, like everything else in a store.
             callHandler = new StorageCallHandler(applicationContext,
-                    new SystemBiometricAuthenticator(applicationContext, workerThreadHandler::post));
+                    new SystemBiometricAuthenticator(applicationContext, Worker.HANDLER::post), Worker.QUEUE);
 
             channel = new MethodChannel(messenger, "plugins.it_nomads.com/flutter_secure_storage");
             channel.setMethodCallHandler(this);
@@ -50,9 +60,8 @@ public class FlutterSecureStoragePlugin implements MethodCallHandler, FlutterPlu
     @Override
     public void onDetachedFromEngine(@NonNull FlutterPluginBinding binding) {
         if (channel != null) {
-            workerThreadHandler.post(callHandler::close);
-            workerThread.quitSafely();
-            workerThread = null;
+            Worker.HANDLER.post(callHandler::close);
+            callHandler = null;
 
             channel.setMethodCallHandler(null);
             channel = null;
@@ -61,9 +70,13 @@ public class FlutterSecureStoragePlugin implements MethodCallHandler, FlutterPlu
 
     @Override
     public void onMethodCall(@NonNull MethodCall call, @NonNull Result rawResult) {
+        StorageCallHandler handler = callHandler;
+        if (handler == null) {
+            return; // The engine was detached while this call was on its way.
+        }
         MethodResultWrapper result = new MethodResultWrapper(rawResult);
         // Run all method calls inside the worker thread instead of the platform thread.
-        workerThreadHandler.post(() -> callHandler.handle(call, result));
+        Worker.HANDLER.post(() -> handler.handle(call, result));
     }
 
     /**

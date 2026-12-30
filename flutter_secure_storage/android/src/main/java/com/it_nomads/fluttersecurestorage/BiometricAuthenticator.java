@@ -14,6 +14,9 @@ interface BiometricAuthenticator {
     void authenticate(Cipher cipher, AuthPolicy policy, FlutterSecureStorageConfig config,
                       SecurePreferencesCallback<Cipher> callback) throws Exception;
 
-    /** Dismisses the prompt that is on screen, if any. */
+    /**
+     * Dismisses the prompt this object has on screen, if any. Its callback has run when this
+     * returns.
+     */
     void cancel();
 }

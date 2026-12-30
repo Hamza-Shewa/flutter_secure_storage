@@ -26,6 +26,10 @@ final class BiometricPromptOutcome<T> {
         this.callback = callback;
     }
 
+    boolean isCompleted() {
+        return completed.get();
+    }
+
     void succeeded(T result) {
         if (completed.compareAndSet(false, true)) {
             callback.onSuccess(result);

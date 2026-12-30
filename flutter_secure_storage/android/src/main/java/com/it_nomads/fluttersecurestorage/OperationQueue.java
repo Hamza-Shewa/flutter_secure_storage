@@ -13,7 +13,8 @@ import java.util.function.BooleanSupplier;
  *
  * <p>One operation runs per store at a time, and one prompting operation in the whole app: only
  * one prompt can be on screen, and stores without a storageNamespace share their key. Other
- * stores keep working while a prompt is open. Not thread safe; use it from the worker thread.
+ * stores keep working while a prompt is open. Flutter engines in one process share the files and
+ * keys, so they must share the queue as well. Not thread safe; use it from the worker thread.
  */
 final class OperationQueue {
 
@@ -23,17 +24,23 @@ final class OperationQueue {
 
         /** Called instead of {@link #start} when {@code mayPrompt} threw. */
         void fail(Throwable e);
+
+        /** Nobody waits for the answer any more. The operation can still start. */
+        void abandon();
     }
 
     private static final class Entry {
+        final Object owner;
         final Object store;
         final BooleanSupplier mayPrompt;
         final Operation operation;
         boolean started;
         boolean prompting;
+        boolean abandoned;
         Throwable failure;
 
-        Entry(Object store, BooleanSupplier mayPrompt, Operation operation) {
+        Entry(Object owner, Object store, BooleanSupplier mayPrompt, Operation operation) {
+            this.owner = owner;
             this.store = store;
             this.mayPrompt = mayPrompt;
             this.operation = operation;
@@ -45,14 +52,23 @@ final class OperationQueue {
     private boolean draining;
 
     /** @param mayPrompt asked when the operation could start, since earlier ones can change it */
-    void submit(Object store, BooleanSupplier mayPrompt, Operation operation) {
-        entries.add(new Entry(store, mayPrompt, operation));
+    void submit(Object owner, Object store, BooleanSupplier mayPrompt, Operation operation) {
+        entries.add(new Entry(owner, store, mayPrompt, operation));
         drain();
     }
 
-    /** Drops everything that hasn't started. */
-    void clear() {
-        entries.removeIf(entry -> !entry.started);
+    /**
+     * Nobody is left to answer the owner's prompts, so operations that need one are dropped when
+     * it is their turn. The others, such as a delete, were accepted and still run.
+     */
+    void abandon(Object owner) {
+        for (Entry entry : entries) {
+            if (entry.owner == owner && !entry.started) {
+                entry.abandoned = true;
+                entry.operation.abandon();
+            }
+        }
+        drain();
     }
 
     private void drain() {
@@ -76,6 +92,10 @@ final class OperationQueue {
             entry.operation.fail(entry.failure);
             return;
         }
+        if (entry.abandoned && entry.prompting) {
+            entries.remove(entry);
+            return;
+        }
         AtomicBoolean finished = new AtomicBoolean(false);
         entry.operation.start(() -> {
             if (finished.compareAndSet(false, true)) {
@@ -97,7 +117,7 @@ final class OperationQueue {
                     entry.failure = e;
                     return entry;
                 }
-                if (!(entry.prompting && promptTaken)) {
+                if (!(entry.prompting && promptTaken) || entry.abandoned) {
                     return entry;
                 }
             }
