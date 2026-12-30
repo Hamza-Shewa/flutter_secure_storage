@@ -111,9 +111,13 @@ class RunnerTests: XCTestCase {
 
 // MARK: - Keychain behaviour
 
-/// An in-memory keychain that behaves like the data protection keychain where it matters here:
+/// An in-memory keychain that behaves like the real one where it matters here, following Apple's
+/// source (github.com/apple-oss-distributions/Security, SecDbQuery.c, SecItemDb.c and SecItem.cpp):
 /// - account, service, access group and synchronizable state make an item unique, not its protection;
-/// - accessibility and access control only filter searches, they don't identify an item;
+/// - accessibility filters searches. It is the protection of the access control for an item that has
+///   one, so such an item is found like any other;
+/// - access control in a search filters nothing;
+/// - an update with only an accessibility level removes the access control;
 /// - adding an existing item gives `errSecDuplicateItem`;
 /// - a query without access group matches every group, and an item added without one gets the default.
 private final class FakeKeychain: KeychainClient {
@@ -134,7 +138,7 @@ private final class FakeKeychain: KeychainClient {
             self.service = FakeKeychain.service
             self.group = group
             self.synchronizable = synchronizable
-            self.accessible = accessControl == nil ? accessible.map { $0 as String } : nil
+            self.accessible = accessControl.map(FakeKeychain.protection(of:)) ?? accessible.map { $0 as String }
             self.accessControl = accessControl
             self.data = data
         }
@@ -274,10 +278,25 @@ private final class FakeKeychain: KeychainClient {
         if let label = query[kSecAttrLabel] as? String, label != item.label { return false }
         if let isInvisible = query[kSecAttrIsInvisible] as? Bool, isInvisible != item.isInvisible { return false }
         if let accessible = query[kSecAttrAccessible] as? String, accessible != item.accessible { return false }
-        if let wanted = query[kSecAttrAccessControl] {
-            guard let accessControl = item.accessControl, CFEqual(wanted as! SecAccessControl, accessControl) else { return false }
-        }
         return true
+    }
+
+    /// The accessibility level inside an access control. It has no public getter, so this compares
+    /// with every combination the tests use.
+    private static func protection(of accessControl: SecAccessControl) -> String {
+        let levels = [
+            kSecAttrAccessibleWhenUnlocked, kSecAttrAccessibleWhenUnlockedThisDeviceOnly, kSecAttrAccessibleAfterFirstUnlock,
+            kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly, kSecAttrAccessibleWhenPasscodeSetThisDeviceOnly
+        ]
+        let flags: [SecAccessControlCreateFlags] = [[], .userPresence, .biometryAny, .biometryCurrentSet, [.biometryAny, .or, .watch]]
+        for level in levels {
+            for flags in flags {
+                if let candidate = SecAccessControlCreateWithFlags(nil, level, flags, nil), CFEqual(candidate, accessControl) {
+                    return level as String
+                }
+            }
+        }
+        fatalError("Add the flags of this access control to the list: \(accessControl)")
     }
 
     private func apply(_ attributes: [CFString: Any], to item: inout Item) {
@@ -290,7 +309,7 @@ private final class FakeKeychain: KeychainClient {
         }
         if let accessControl = attributes[kSecAttrAccessControl] {
             item.accessControl = (accessControl as! SecAccessControl)
-            item.accessible = nil
+            item.accessible = FakeKeychain.protection(of: accessControl as! SecAccessControl)
         }
     }
 
@@ -465,6 +484,19 @@ class KeychainStorageTests: XCTestCase {
             XCTAssertEqual(keychain.text("key"), "new")
             assertProtected(keychain.item("key"), by: .userPresence)
         }
+    }
+
+    func testItemWithFlagsIsFoundAndOverwrittenWithoutThem() throws {
+        assertStored(params(flags: "[userPresence]"), "old")
+
+        assertReads(params(), "old")
+        XCTAssertTrue(try storage.containsKey(params: params()).get())
+        XCTAssertEqual(storage.readAll(params: params(nil)).value as? [String: String], ["key": "old"])
+
+        assertStored(params(), "new")
+        XCTAssertEqual(keychain.items.count, 1)
+        XCTAssertNil(keychain.item("key")?.accessControl)
+        assertReads(params(), "new")
     }
 
     func testChangedFlagsReplaceTheOldFlags() {
@@ -754,9 +786,6 @@ class KeychainStorageTests: XCTestCase {
 
     func testEnclaveItemReadWithoutTheOptionIsAnError() {
         assertStored(params("enclave", enclave: true), "secret")
-        // Same accessibility filter as a flagged item has in the real keychain.
-        keychain.items[0].accessControl = nil
-        keychain.items[0].accessible = kSecAttrAccessibleWhenUnlocked as String
         assertStored(params("plain"), "text")
 
         XCTAssertEqual(storage.read(params: params("enclave")).status, errSecDecode)
