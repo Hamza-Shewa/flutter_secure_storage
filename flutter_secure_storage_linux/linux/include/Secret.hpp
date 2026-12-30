@@ -224,12 +224,7 @@ public:
   nlohmann::json readFromKeyring() {
     std::string text;
     if (warmupKeyring() && lookupItem(text)) {
-      nlohmann::json value = nlohmann::json::object();
-      if (!text.empty()) {
-        value = nlohmann::json::parse(text);
-      }
-      // Versions before 3.0.1 stored "null" for deleteAll.
-      return value.is_null() ? nlohmann::json::object() : value;
+      return parseStoredData(text);
     }
 
     // Only when there is no item at all. An item that is merely empty means
@@ -239,6 +234,25 @@ public:
 
 private:
   using ItemList = std::unique_ptr<GList, void (*)(GList *)>;
+
+  // Throws on anything that isn't ours to interpret, so that no write replaces
+  // it. The parser's own message quotes the text, which holds secrets.
+  static nlohmann::json parseStoredData(const std::string &text) {
+    if (text.empty()) {
+      return nlohmann::json::object();
+    }
+    nlohmann::json value =
+        nlohmann::json::parse(text, nullptr, /*allow_exceptions=*/false);
+    // Versions before 3.0.1 stored "null" for deleteAll.
+    if (value.is_null()) {
+      return nlohmann::json::object();
+    }
+    if (!value.is_object()) {
+      throw LibsecretError("StorageError",
+                           "The stored data is not a JSON object");
+    }
+    return value;
+  }
 
   static void freeItems(GList *items) {
     g_list_free_full(items, g_object_unref);
