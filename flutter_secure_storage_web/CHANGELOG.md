@@ -1,5 +1,21 @@
 # Changelog
 
+## Unreleased
+
+
+### ⚠ Behavior changes
+
+* **web:** `read` throws a `PlatformException` with code `decryption_failed` if a value can't be decrypted. It used to throw an error of the browser, or return `null` for a value that wasn't valid Base64. The value is not deleted.
+* **web:** `readAll` leaves out values that can't be decrypted and logs them, instead of failing on the first one. It throws the same exception as `read` if it can't decrypt any value.
+
+
+### Bug Fixes
+
+* **web:** use one encryption key when the first values are written at the same time, also from several tabs. The last key used to replace the others, and their values were lost.
+* **web:** never store a value whose key was removed by a `deleteAll` during the write
+* **web:** `deleteAll` for `publicKey: 'app'` no longer deletes a store named `app.sub`, and `readAll` no longer fails on it
+* **web:** don't create an encryption key when only reading
+
 ## 2.1.1
 - Fix potential key skipping in `readAll` when storage is modified concurrently during async decryption by collecting keys synchronously before awaiting.
 
