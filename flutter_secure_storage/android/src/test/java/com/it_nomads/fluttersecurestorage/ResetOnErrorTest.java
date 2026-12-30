@@ -3,7 +3,10 @@ package com.it_nomads.fluttersecurestorage;
 import android.app.KeyguardManager;
 import android.content.Context;
 import android.content.SharedPreferences;
+import android.content.pm.PackageManager;
 import android.hardware.biometrics.BiometricManager;
+import android.security.keystore.KeyGenParameterSpec;
+import android.security.keystore.KeyProperties;
 
 import org.junit.After;
 import org.junit.Before;
@@ -22,6 +25,7 @@ import java.security.InvalidKeyException;
 import java.security.Key;
 import java.security.KeyStoreSpi;
 import java.security.Provider;
+import java.security.ProviderException;
 import java.security.SecureRandom;
 import java.security.Security;
 import java.security.cert.Certificate;
@@ -59,6 +63,8 @@ public class ResetOnErrorTest {
         FakeKeystore.keys.clear();
         FakeKeystore.generated = 0;
         FakeKeystore.unusableKeys = 0;
+        FakeKeystore.strongBoxFails = false;
+        FakeKeystore.lastSpec = null;
         Security.addProvider(new FakeKeystore());
 
         context = RuntimeEnvironment.getApplication();
@@ -176,6 +182,45 @@ public class ResetOnErrorTest {
         assertTrue(dataPrefs.contains(storedKey()));
     }
 
+    private void assertNeedsAStrongBiometricButNotAnUnlockedDevice(KeyGenParameterSpec spec) {
+        assertFalse("a PIN unlock must not block the key", spec.isUnlockedDeviceRequired());
+        assertTrue(spec.isUserAuthenticationRequired());
+        assertEquals("every use", 0, spec.getUserAuthenticationValidityDurationSeconds());
+        assertEquals(KeyProperties.AUTH_BIOMETRIC_STRONG, spec.getUserAuthenticationType());
+        assertTrue(spec.isInvalidatedByBiometricEnrollment());
+    }
+
+    @Test
+    public void newKey_needsAStrongBiometric_butNotAnUnlockedDevice() {
+        initialize(config("true", "false"));
+
+        assertNeedsAStrongBiometricButNotAnUnlockedDevice(FakeKeystore.lastSpec);
+    }
+
+    @Test
+    public void newKey_afterStrongBoxFailed_hasTheSameRules() {
+        Shadows.shadowOf(context.getPackageManager())
+                .setSystemFeature(PackageManager.FEATURE_STRONGBOX_KEYSTORE, true);
+        FakeKeystore.strongBoxFails = true;
+
+        initialize(config("true", "false"));
+
+        assertFalse(FakeKeystore.lastSpec.isStrongBoxBacked());
+        assertNeedsAStrongBiometricButNotAnUnlockedDevice(FakeKeystore.lastSpec);
+    }
+
+    /** A key from an older version keeps the old rule, so its first failure must replace it. */
+    @Test
+    public void keyFromAnOlderVersionFails_isReplacedByOneWithoutTheRule() {
+        FakeKeystore.unusableKeys = 1;
+
+        Outcome outcome = initialize(config("true", "false"));
+
+        assertEquals(outcome.errors.toString(), 1, outcome.successes);
+        assertEquals(2, FakeKeystore.generated);
+        assertNeedsAStrongBiometricButNotAnUnlockedDevice(FakeKeystore.lastSpec);
+    }
+
     private static final class Outcome implements SecurePreferencesCallback<Void> {
         int successes = 0;
         final List<Exception> errors = new ArrayList<>();
@@ -200,6 +245,8 @@ public class ResetOnErrorTest {
         static final Map<String, Key> keys = new HashMap<>();
         static int generated;
         static int unusableKeys;
+        static boolean strongBoxFails;
+        static KeyGenParameterSpec lastSpec;
 
         @SuppressWarnings("deprecation")
         FakeKeystore() {
@@ -213,7 +260,8 @@ public class ResetOnErrorTest {
 
             @Override
             protected void engineInit(AlgorithmParameterSpec params, SecureRandom random) {
-                alias = ((android.security.keystore.KeyGenParameterSpec) params).getKeystoreAlias();
+                lastSpec = (KeyGenParameterSpec) params;
+                alias = lastSpec.getKeystoreAlias();
             }
 
             @Override
@@ -224,6 +272,9 @@ public class ResetOnErrorTest {
 
             @Override
             protected SecretKey engineGenerateKey() {
+                if (strongBoxFails && lastSpec.isStrongBoxBacked()) {
+                    throw new ProviderException("no StrongBox");
+                }
                 boolean unusable = generated++ < unusableKeys;
                 SecretKey key = new SecretKeySpec(new byte[unusable ? 5 : 32], "AES");
                 keys.put(alias, key);
