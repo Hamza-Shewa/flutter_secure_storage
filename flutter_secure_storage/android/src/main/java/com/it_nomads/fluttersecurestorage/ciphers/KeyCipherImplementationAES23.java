@@ -114,6 +114,10 @@ public class KeyCipherImplementationAES23 implements KeyCipher {
     /** A cipher that unwraps the stored app key. */
     @NonNull
     Cipher unlockCipher() throws Exception {
+        AuthPolicy policy = policy();
+        if ((policy != null ? policy : AuthPolicy.requested(config)).isHardwareDown(context)) {
+            throw new BiometricUnavailableException("Biometric hardware temporarily unavailable");
+        }
         Key key = KeystoreKeys.find(activeAlias());
         if (!(key instanceof SecretKey)) {
             throw new KeyLostException("The Keystore key that protects the stored data no longer exists");

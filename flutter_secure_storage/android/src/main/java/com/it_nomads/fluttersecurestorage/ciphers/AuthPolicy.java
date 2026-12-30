@@ -80,6 +80,28 @@ public enum AuthPolicy {
         return biometricUnavailableReason(context, policy);
     }
 
+    /**
+     * Whether the sensor that this policy depends on is down. Until it is back, Android reports a
+     * good key as permanently invalidated. With a credential the key has another way in.
+     */
+    @SuppressWarnings("deprecation")
+    boolean isHardwareDown(Context context) {
+        if (this != BIOMETRIC || Build.VERSION.SDK_INT < Build.VERSION_CODES.P || !isDeviceSecure(context)) {
+            return false;
+        }
+        try {
+            if (Build.VERSION.SDK_INT == Build.VERSION_CODES.P) {
+                FingerprintManager manager = context.getSystemService(FingerprintManager.class);
+                return manager != null && !manager.isHardwareDetected();
+            }
+            BiometricManager manager = context.getSystemService(BiometricManager.class);
+            return manager != null
+                    && canAuthenticate(manager, this) == BiometricManager.BIOMETRIC_ERROR_HW_UNAVAILABLE;
+        } catch (SecurityException e) {
+            return false;
+        }
+    }
+
     public static boolean isDeviceSecure(Context context) {
         KeyguardManager keyguardManager = (KeyguardManager) context.getSystemService(Context.KEYGUARD_SERVICE);
         return keyguardManager != null && keyguardManager.isDeviceSecure();
@@ -103,6 +125,13 @@ public enum AuthPolicy {
 
     @RequiresApi(Build.VERSION_CODES.Q)
     @SuppressWarnings("deprecation")
+    private static int canAuthenticate(BiometricManager manager, AuthPolicy policy) {
+        return Build.VERSION.SDK_INT >= Build.VERSION_CODES.R
+                ? manager.canAuthenticate(policy.authenticators())
+                : manager.canAuthenticate();
+    }
+
+    @RequiresApi(Build.VERSION_CODES.Q)
     @Nullable
     private static String biometricUnavailableReason(Context context, AuthPolicy policy)
             throws BiometricUnavailableException {
@@ -112,9 +141,7 @@ public enum AuthPolicy {
         }
         int result;
         try {
-            result = Build.VERSION.SDK_INT >= Build.VERSION_CODES.R
-                    ? manager.canAuthenticate(policy.authenticators())
-                    : manager.canAuthenticate();
+            result = canAuthenticate(manager, policy);
         } catch (SecurityException e) {
             // A mistake in the app, not a property of the device: never a reason to go without.
             throw new BiometricUnavailableException(
