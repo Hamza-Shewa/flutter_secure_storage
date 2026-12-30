@@ -624,6 +624,20 @@ class KeychainStorageTests: XCTestCase {
         assertReads(params(synchronizable: true), "cloud")
     }
 
+    func testDeleteReportsACopyThatStays() {
+        for (failing, remaining) in [(true, true), (false, false)] {
+            for deleteAll in [false, true] {
+                keychain.items = [.init("key", Data("a".utf8), synchronizable: true), .init("key", Data("b".utf8))]
+                keychain.failDelete = { $0[kSecAttrSynchronizable] as? Bool == failing ? errSecNotAvailable : nil }
+
+                let response = deleteAll ? storage.deleteAll(params: params(nil)) : storage.delete(params: params())
+
+                XCTAssertEqual(response.status, errSecNotAvailable)
+                XCTAssertEqual(keychain.items.map { $0.synchronizable }, [remaining])
+            }
+        }
+    }
+
     func testDeleteRemovesBothSynchronizableStates() {
         keychain.items = [.init("key", Data("a".utf8), synchronizable: true), .init("key", Data("b".utf8)), .init("other", Data("c".utf8))]
 
