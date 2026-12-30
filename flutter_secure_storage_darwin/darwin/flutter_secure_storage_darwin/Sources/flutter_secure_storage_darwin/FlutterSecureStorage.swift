@@ -105,6 +105,9 @@ protocol KeychainClient {
     /// Whether this is a simulator, where the enclave can be reported as available and still fail.
     var isSimulator: Bool { get }
 
+    /// The paired Apple Watch constraint, or nil when this system has none.
+    var watchFlag: SecAccessControlCreateFlags? { get }
+
     /// The access group that versions up to 0.4.3 stored items in on macOS, where they ignored
     /// `groupId`: the app's default group. Nil on iOS, which always used `groupId`.
     var legacyAccessGroup: String? { get }
@@ -161,6 +164,20 @@ struct SystemKeychainClient: KeychainClient {
         #else
         return false
         #endif
+    }
+
+    /// `watch` on macOS 10.15+, `companion` on iOS 18+.
+    var watchFlag: SecAccessControlCreateFlags? {
+        #if os(macOS)
+        if #available(macOS 10.15, *) {
+            return .watch
+        }
+        #elseif os(iOS) && compiler(>=6.0) // The iOS 18 SDK ships with Swift 6.0.
+        if #available(iOS 18.0, *) {
+            return .companion
+        }
+        #endif
+        return nil
     }
 
     var legacyAccessGroup: String? {
@@ -278,13 +295,21 @@ class FlutterSecureStorage {
     /// error: ignoring it would store the item with weaker protection than the caller asked for.
     private func parseAccessControlFlags(_ names: [String]) throws -> SecAccessControlCreateFlags {
         var flags: SecAccessControlCreateFlags = []
+        // "Biometry or watch" without a watch is biometry only, which is stricter.
+        let otherConstraints: Set = ["userPresence", "biometryAny", "biometryCurrentSet", "devicePasscode"]
+        let isWatchOptional = names.contains("or") && !names.contains("and") && !otherConstraints.isDisjoint(with: names)
         for name in names {
             switch name {
             case "userPresence": flags.insert(.userPresence)
             case "biometryAny": flags.insert(.biometryAny)
             case "biometryCurrentSet": flags.insert(.biometryCurrentSet)
             case "devicePasscode": flags.insert(.devicePasscode)
-            case "watch": flags.insert(try watchFlag())
+            case "watch":
+                if let watchFlag = keychain.watchFlag {
+                    flags.insert(watchFlag)
+                } else if !isWatchOptional {
+                    throw OSSecError(status: errSecUnimplemented, message: "The access control flag 'watch' needs iOS 18 or macOS 10.15.")
+                }
             case "or": flags.insert(.or)
             case "and": flags.insert(.and)
             case "privateKeyUsage": flags.insert(.privateKeyUsage)
@@ -295,19 +320,6 @@ class FlutterSecureStorage {
         return flags
     }
 
-    /// The paired Apple Watch constraint: `watch` on macOS 10.15+, `companion` on iOS 18+.
-    private func watchFlag() throws -> SecAccessControlCreateFlags {
-        #if os(macOS)
-        if #available(macOS 10.15, *) {
-            return .watch
-        }
-        #elseif os(iOS) && compiler(>=6.0) // The iOS 18 SDK ships with Swift 6.0.
-        if #available(iOS 18.0, *) {
-            return .companion
-        }
-        #endif
-        throw OSSecError(status: errSecUnimplemented, message: "The access control flag 'watch' needs iOS 18 or macOS 10.15.")
-    }
 
     private func createAccessControl(protection: CFString, flags: SecAccessControlCreateFlags) throws -> SecAccessControl {
         var error: Unmanaged<CFError>?
