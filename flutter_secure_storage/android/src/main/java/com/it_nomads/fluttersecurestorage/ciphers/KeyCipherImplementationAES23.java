@@ -114,7 +114,7 @@ public class KeyCipherImplementationAES23 implements KeyCipher {
     /** A cipher that unwraps the stored app key. */
     @NonNull
     Cipher unlockCipher() throws Exception {
-        Key key = loadKey(activeAlias());
+        Key key = KeystoreKeys.find(activeAlias());
         if (!(key instanceof SecretKey)) {
             throw new KeyLostException("The Keystore key that protects the stored data no longer exists");
         }
@@ -214,9 +214,7 @@ public class KeyCipherImplementationAES23 implements KeyCipher {
     }
 
     private static KeyStore keyStore() throws Exception {
-        KeyStore keyStore = KeyStore.getInstance(KEYSTORE_PROVIDER_ANDROID);
-        keyStore.load(null);
-        return keyStore;
+        return KeystoreKeys.open();
     }
 
     @Nullable

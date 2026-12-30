@@ -303,7 +303,8 @@ public class FlutterSecureStorage {
             if (isBiometric(storageCipherFactory.getCurrentKeyAlgorithm())) {
                 unlockBiometric(AuthPolicy.current(context, config), callback);
             } else {
-                callback.onSuccess(unlockWithoutPrompt(() -> storageCipherFactory.getCurrentStorageCipher(context, null)));
+                callback.onSuccess(StorageCipherFactory.unwrapPatiently(context, config,
+                        () -> storageCipherFactory.getCurrentStorageCipher(context, null)));
             }
         });
     }
@@ -311,31 +312,14 @@ public class FlutterSecureStorage {
     private void unlockSaved(SecurePreferencesCallback<StorageCipher> callback) {
         run(callback, () -> {
             if (!isBiometric(storageCipherFactory.getSavedKeyAlgorithm())) {
-                callback.onSuccess(unlockWithoutPrompt(() -> storageCipherFactory.getSavedStorageCipher(context, null)));
+                callback.onSuccess(StorageCipherFactory.unwrapPatiently(context, config,
+                        () -> storageCipherFactory.getSavedStorageCipher(context, null)));
             } else if (new KeyCipherImplementationAES23(context, config).hasAppKey()) {
                 unlockBiometric(null, callback);
             } else {
                 throw new KeyLostException("The app key of the biometric store is missing");
             }
         });
-    }
-
-    private interface CipherSource {
-        StorageCipher open() throws Exception;
-    }
-
-    private StorageCipher unlockWithoutPrompt(CipherSource source) throws Exception {
-        try {
-            return source.open();
-        } catch (Exception e) {
-            // Some Keystores fail once and then work. Giving up here would discard the store.
-            Log.w(TAG, "Could not unwrap the storage key, trying once more", e);
-        }
-        try {
-            return source.open();
-        } catch (Exception e) {
-            throw StorageCipherFactory.explainRsaFailure(context, config, e);
-        }
     }
 
     /** @param wanted how the key should be unlocked from now on, or null to leave it as it is */

@@ -133,12 +133,12 @@ class KeyCipherImplementationRSAOAEP implements KeyCipher {
     }
 
     private void createRSAKeysIfNeeded(Context context) throws Exception {
-        KeyStore ks = KeyStore.getInstance(KEYSTORE_PROVIDER_ANDROID);
-        ks.load(null);
-
-        Key privateKey = ks.getKey(keyAlias, null);
-        Certificate cert = ks.getCertificate(keyAlias);
-        if (privateKey == null || cert == null) {
+        // A new key makes the stored data key useless, so then the old one must really be gone.
+        // A missing certificate doesn't mean that: unwrapping works without it.
+        boolean inUse = context.getSharedPreferences(config.getEffectiveKeyStoragePrefsName(), Context.MODE_PRIVATE)
+                .contains(StorageCipherImplementationGCM.WRAPPED_KEY_PREF);
+        Key privateKey = inUse ? KeystoreKeys.find(keyAlias) : KeystoreKeys.open().getKey(keyAlias, null);
+        if (privateKey == null) {
             createKeys(context);
         }
     }

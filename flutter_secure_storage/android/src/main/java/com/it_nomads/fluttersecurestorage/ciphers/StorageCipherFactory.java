@@ -3,12 +3,17 @@ package com.it_nomads.fluttersecurestorage.ciphers;
 import android.content.Context;
 import android.content.SharedPreferences;
 import android.os.Build;
+import android.os.SystemClock;
 import android.util.Log;
 
 import com.it_nomads.fluttersecurestorage.FlutterSecureStorageConfig;
 import com.it_nomads.fluttersecurestorage.NamespacedConfigSource;
 
+import java.util.concurrent.Callable;
+
+import javax.crypto.BadPaddingException;
 import javax.crypto.Cipher;
+import javax.crypto.IllegalBlockSizeException;
 
 public class StorageCipherFactory {
     private static final String TAG = "StorageCipherFactory";
@@ -148,14 +153,62 @@ public class StorageCipherFactory {
     }
 
     /**
+     * Runs {@code unwrap}, which uses the RSA key of {@code config}. Some Keystores fail once and
+     * then work, and giving up would discard the store. So it is tried again after a pause, and
+     * once more when the RSA key has been seen working: only a failure after that says anything
+     * about the stored data key.
+     */
+    public static <T> T unwrapPatiently(Context context, FlutterSecureStorageConfig config, Callable<T> unwrap)
+            throws Exception {
+        for (int attempt = 1; attempt <= 2; attempt++) {
+            try {
+                return unwrap.call();
+            } catch (Exception e) {
+                Log.w(TAG, "Could not unwrap the storage key, trying again", e);
+            }
+            SystemClock.sleep(KeystoreKeys.RETRY_DELAY_MS * attempt);
+        }
+        boolean keyWorks = KeyCipherImplementationRSAOAEP.works(context, config);
+        try {
+            return unwrap.call();
+        } catch (Exception e) {
+            throw explain(e, keyWorks);
+        }
+    }
+
+    /**
      * Turns a failure to unwrap the RSA protected data key into a {@link KeyLostException} if the
      * RSA key itself works. Then the data key was wrapped by another key and is lost, which is
      * what restoring a backup on a new phone looks like. Otherwise the Keystore may just be busy.
      */
     public static Exception explainRsaFailure(Context context, FlutterSecureStorageConfig config, Exception failure) {
-        return KeyCipherImplementationRSAOAEP.works(context, config)
-                ? new KeyLostException("The stored data key belongs to another Keystore key", failure)
-                : failure;
+        return explain(failure, KeyCipherImplementationRSAOAEP.works(context, config));
+    }
+
+    private static Exception explain(Exception failure, boolean keyWorks) {
+        boolean badPadding = isCausedBy(failure, BadPaddingException.class);
+        // Which of the two a wrong key gives depends on the device. Other failures, such as
+        // refusing to start the operation, aren't about the stored data key.
+        if (keyWorks && (badPadding || isCausedBy(failure, IllegalBlockSizeException.class))) {
+            return new KeyLostException("The stored data key belongs to another Keystore key", failure);
+        }
+        if (badPadding) {
+            // Not as the cause: bad padding from a Keystore that doesn't work proves nothing.
+            Exception unproven = new Exception("The Keystore can't unwrap the stored data key now: " + failure);
+            unproven.addSuppressed(failure);
+            return unproven;
+        }
+        return failure;
+    }
+
+    private static boolean isCausedBy(Throwable failure, Class<? extends Throwable> type) {
+        Throwable cause = failure;
+        for (int depth = 0; cause != null && depth < 20; depth++, cause = cause.getCause()) {
+            if (type.isInstance(cause)) {
+                return true;
+            }
+        }
+        return false;
     }
 
     /** The stored data key as it is on disk, still wrapped, or null. */

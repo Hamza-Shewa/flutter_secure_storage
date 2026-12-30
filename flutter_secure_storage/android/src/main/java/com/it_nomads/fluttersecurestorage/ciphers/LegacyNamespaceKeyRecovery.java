@@ -5,11 +5,14 @@ import android.content.SharedPreferences;
 import android.util.Base64;
 import android.util.Log;
 
+import com.it_nomads.fluttersecurestorage.FailureClassifier;
 import com.it_nomads.fluttersecurestorage.FlutterSecureStorageConfig;
 
 import java.security.Key;
 import java.security.spec.AlgorithmParameterSpec;
+import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.List;
 import java.util.Map;
 
 import javax.crypto.Cipher;
@@ -31,9 +34,6 @@ public final class LegacyNamespaceKeyRecovery {
 
     private static final String TAG = "LegacyNamespaceKeyRecovery";
     private static final String KEY_STORAGE_PREFIX = "FlutterSecureKeyStorage";
-    // A wrong-key unwrap can silently succeed with garbage instead of throwing, so the result
-    // is checked against the real key size (StorageCipherImplementationGCM wraps a 16-byte key).
-    private static final int AES_KEY_SIZE_BYTES = 16;
     private static final String GCM_TRANSFORMATION = "AES/GCM/NoPadding";
     private static final int GCM_IV_SIZE = 12;
     private static final int GCM_TAG_BITS = 128;
@@ -45,13 +45,18 @@ public final class LegacyNamespaceKeyRecovery {
 
     private LegacyNamespaceKeyRecovery() {}
 
-    public static boolean recoverIfNeeded(Context context, FlutterSecureStorageConfig config) {
+    /**
+     * Throws if the key can't be moved now but may be later. Then nothing has changed.
+     *
+     * @return whether the key was moved
+     */
+    public static boolean recoverIfNeeded(Context context, FlutterSecureStorageConfig config) throws Exception {
         return recoverIfNeeded(context, config,
                 c -> KeyCipherAlgorithm.RSA_ECB_OAEPwithSHA_256andMGF1Padding.keyCipher.apply(context, c));
     }
 
     static boolean recoverIfNeeded(Context context, FlutterSecureStorageConfig config,
-                                   KeyCipherProvider keyCiphers) {
+                                   KeyCipherProvider keyCiphers) throws Exception {
         String name = config.getEffectiveDataPrefsName();
         SharedPreferences plainKeyPrefs = context.getSharedPreferences(
                 KEY_STORAGE_PREFIX, Context.MODE_PRIVATE);
@@ -80,39 +85,34 @@ public final class LegacyNamespaceKeyRecovery {
             return false;
         }
 
+        String wrapped = source.getString(StorageCipherImplementationGCM.WRAPPED_KEY_PREF, null);
+        Key aesKey;
         try {
-            byte[] wrapped = Base64.decode(
-                    source.getString(StorageCipherImplementationGCM.WRAPPED_KEY_PREF, null),
-                    Base64.DEFAULT);
-            Key aesKey = keyCiphers.forConfig(sourceConfig)
-                    .unwrap(wrapped, StorageCipherImplementationGCM.WRAPPED_KEY_ALGORITHM);
-            byte[] encodedAesKey = aesKey.getEncoded();
-            if (encodedAesKey == null || encodedAesKey.length != AES_KEY_SIZE_BYTES) {
-                throw new Exception("Unwrapped key is not AES-key-shaped ("
-                        + (encodedAesKey == null ? "null" : encodedAesKey.length + " bytes")
-                        + "); likely belongs to a different instance");
+            aesKey = StorageCipherFactory.unwrapPatiently(context, sourceConfig,
+                    () -> StorageCipherImplementationGCM.unwrapKey(keyCiphers.forConfig(sourceConfig), wrapped));
+        } catch (Exception e) {
+            if (FailureClassifier.classify(e) != FailureClassifier.Verdict.KEY_LOST) {
+                // Going on would create a new key at the target, and this one would never be moved.
+                throw e;
             }
-            if (!keyDecryptsOwnData(context, name, config.getSharedPreferencesKeyPrefix(), encodedAesKey)) {
-                throw new Exception("Unwrapped key does not decrypt this instance's own data; "
-                        + "likely a different instance's key under the same preference name");
-            }
-
-            byte[] rewrapped = keyCiphers.forConfig(targetConfig).wrap(aesKey);
-
-            target.edit()
-                    .putString(StorageCipherImplementationGCM.WRAPPED_KEY_PREF,
-                            Base64.encodeToString(rewrapped, Base64.DEFAULT))
-                    .commit();
-
-            Log.i(TAG, "Moved wrapped key for namespace '" + name + "'");
-            return true;
-        } catch (Throwable e) {
-            if (e instanceof VirtualMachineError) {
-                throw (VirtualMachineError) e;
-            }
-            Log.w(TAG, "Could not move wrapped key for namespace '" + name + "'", e);
+            Log.w(TAG, "The key for namespace '" + name + "' is lost", e);
             return false;
         }
+        if (!keyDecryptsOwnData(context, name, config.getSharedPreferencesKeyPrefix(), aesKey.getEncoded())) {
+            Log.w(TAG, "The key at the old location decrypts nothing in '" + name
+                    + "', so it belongs to another store. Leaving it there.");
+            return false;
+        }
+
+        byte[] rewrapped = keyCiphers.forConfig(targetConfig).wrap(aesKey);
+        if (!target.edit()
+                .putString(StorageCipherImplementationGCM.WRAPPED_KEY_PREF,
+                        Base64.encodeToString(rewrapped, Base64.DEFAULT))
+                .commit()) {
+            throw new Exception("Failed to save key material to disk");
+        }
+        Log.i(TAG, "Moved wrapped key for namespace '" + name + "'");
+        return true;
     }
 
     private static boolean hasWrappedKey(SharedPreferences prefs) {
@@ -122,19 +122,27 @@ public final class LegacyNamespaceKeyRecovery {
     // Guards against pulling an unrelated instance's key into an empty store.
     private static boolean hasEncryptedData(Context context, String dataPrefsName,
                                             FlutterSecureStorageConfig config) {
-        return sampleEncryptedValue(context, dataPrefsName, config.getSharedPreferencesKeyPrefix()) != null;
+        return !encryptedValues(context, dataPrefsName, config.getSharedPreferencesKeyPrefix()).isEmpty();
     }
 
-    /** True if the given raw AES key decrypts a real stored entry of this instance's own data. */
+    /**
+     * True if the given raw AES key decrypts any stored entry of this instance's own data. One
+     * damaged entry must not reject the right key.
+     */
     private static boolean keyDecryptsOwnData(Context context, String dataPrefsName, String keyPrefix,
                                               byte[] rawAesKey) {
-        String sample = sampleEncryptedValue(context, dataPrefsName, keyPrefix);
-        if (sample == null) {
-            return false;
+        for (String value : encryptedValues(context, dataPrefsName, keyPrefix)) {
+            if (decrypts(rawAesKey, value)) {
+                return true;
+            }
         }
+        return false;
+    }
+
+    private static boolean decrypts(byte[] rawAesKey, String value) {
         byte[] ciphertext;
         try {
-            ciphertext = Base64.decode(sample, 0);
+            ciphertext = Base64.decode(value, 0);
         } catch (IllegalArgumentException e) {
             return false;
         }
@@ -157,13 +165,14 @@ public final class LegacyNamespaceKeyRecovery {
         }
     }
 
-    private static String sampleEncryptedValue(Context context, String dataPrefsName, String keyPrefix) {
+    private static List<String> encryptedValues(Context context, String dataPrefsName, String keyPrefix) {
+        List<String> values = new ArrayList<>();
         SharedPreferences dataPrefs = context.getSharedPreferences(dataPrefsName, Context.MODE_PRIVATE);
         for (Map.Entry<String, ?> entry : dataPrefs.getAll().entrySet()) {
             if (entry.getValue() instanceof String && entry.getKey().startsWith(keyPrefix + "_")) {
-                return (String) entry.getValue();
+                values.add((String) entry.getValue());
             }
         }
-        return null;
+        return values;
     }
 }
