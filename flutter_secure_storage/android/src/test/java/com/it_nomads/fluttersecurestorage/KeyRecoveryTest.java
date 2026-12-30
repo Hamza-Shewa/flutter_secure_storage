@@ -272,4 +272,35 @@ public class KeyRecoveryTest {
         store.write(options("storageNamespace", "App"), "token", "new");
         assertEquals("new", store.read(options("storageNamespace", "App"), "token"));
     }
+
+    // ---- Biometric hardware that is down ----
+
+    private void setBiometricHardwareDown(boolean down) {
+        FakeAndroidKeyStore.setBiometricHardwareDown(down);
+        if (Build.VERSION.SDK_INT == Build.VERSION_CODES.P) {
+            ShadowFingerprintManager shadow = Shadow.extract(store.context.getSystemService(FingerprintManager.class));
+            shadow.setIsHardwareDetected(!down);
+        } else {
+            ShadowBiometricManager shadow = Shadow.extract(store.context.getSystemService(BiometricManager.class));
+            shadow.setCanAuthenticate(!down);
+            // The shadow answers with this value when it isn't 0.
+            shadow.setAuthenticatorType(down ? BiometricManager.BIOMETRIC_ERROR_HW_UNAVAILABLE : 0);
+        }
+    }
+
+    @Test
+    @Config(sdk = {28, 29, 34})
+    public void biometricHardwareDown_isNotAnInvalidatedKey() {
+        store.write(STRONG, "token", "secret");
+
+        store.restart();
+        setBiometricHardwareDown(true);
+        Exception error = store.open(STRONG).failure();
+        assertTrue(error.toString(), error.getMessage().startsWith("BIOMETRIC_UNAVAILABLE: "));
+
+        setBiometricHardwareDown(false);
+        store.restart();
+        assertEquals("secret", store.read(STRONG, "token"));
+        assertTrue(FakeAndroidKeyStore.onlyAesSpec().isUserAuthenticationRequired());
+    }
 }
