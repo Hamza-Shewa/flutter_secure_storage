@@ -190,8 +190,18 @@ public:
     storeToKeyring(root);
   }
 
+  // Also removes the items older versions left under another schema: they hold
+  // copies of what the caller asked to delete. Locked ones can't be removed,
+  // and the "{}" stored here keeps them from being migrated again.
   bool deleteKeyring() {
-    if (!warmupKeyring()) {
+    const bool hasDefaultCollection = warmupKeyring();
+    if (hasDefaultCollection) {
+      std::string text;
+      lookupItem(text);  // Throws when our item is locked in another collection.
+    }
+    clearItemsOfAnySchema();
+    if (!hasDefaultCollection &&
+        !searchItems(/*schema=*/nullptr, SECRET_SEARCH_NONE)) {
       return true;
     }
     return this->storeToKeyring(nlohmann::json::object());
@@ -204,7 +214,7 @@ public:
         &the_schema, m_attributes.getGHashTable(), nullptr, label.c_str(),
         output.c_str(), nullptr, &err);
 
-    if (err) {
+    if (err || !result) {
       throw LibsecretError("secret_password_storev_sync", err);
     }
 
@@ -212,35 +222,103 @@ public:
   }
 
   nlohmann::json readFromKeyring() {
-    nlohmann::json value = nlohmann::json::object();
-
-    if (warmupKeyring()) {
-      g_autoptr(GError) err = nullptr;
-      secret_autofree gchar *result = secret_password_lookupv_sync(
-          &the_schema, m_attributes.getGHashTable(), nullptr, &err);
-
-      if (err) {
-        throw LibsecretError("secret_password_lookupv_sync", err);
+    std::string text;
+    if (warmupKeyring() && lookupItem(text)) {
+      nlohmann::json value = nlohmann::json::object();
+      if (!text.empty()) {
+        value = nlohmann::json::parse(text);
       }
-      if(result != NULL && strcmp(result, "") != 0){
-        value = nlohmann::json::parse(result);
-      }
-    }
-    // warmupKeyring() returning false (no default collection, nothing
-    // matching this schema) looks just like a fresh profile, so check for
-    // legacy data below in that case too, not just on an empty lookup.
-
-    // Nothing under this schema yet: check for data left behind under an
-    // older, incorrect schema value and bring it forward. Once anything has
-    // been written under the current schema this is skipped for good.
-    if (value.empty()) {
-      migrateLegacySchemaData(value);
+      // Versions before 3.0.1 stored "null" for deleteAll.
+      return value.is_null() ? nlohmann::json::object() : value;
     }
 
-    return value;
+    // Only when there is no item at all. An item that is merely empty means
+    // everything was deleted, and migrating again would bring it all back.
+    return migrateLegacySchemaData();
   }
 
 private:
+  using ItemList = std::unique_ptr<GList, void (*)(GList *)>;
+
+  static void freeItems(GList *items) {
+    g_list_free_full(items, g_object_unref);
+  }
+
+  // Reads our item into `text`. Returns false when there is none.
+  bool lookupItem(std::string &text) {
+    g_autoptr(GError) err = nullptr;
+    secret_autofree gchar *result = secret_password_lookupv_sync(
+        &the_schema, m_attributes.getGHashTable(), nullptr, &err);
+
+    if (err) {
+      throw LibsecretError("secret_password_lookupv_sync", err);
+    }
+    if (result == nullptr) {
+      // Also what a dismissed unlock prompt gives for an item in a locked
+      // collection other than the default one.
+      throwIfItemExists();
+      return false;
+    }
+    text = result;
+    return true;
+  }
+
+  // Call when our item could not be read. Treating an existing one as absent
+  // would let the next write create a second item that hides it.
+  void throwIfItemExists() {
+    if (searchItems(&the_schema, SECRET_SEARCH_NONE)) {
+      throw LibsecretError("KeyringLocked", "KeyringLocked");
+    }
+  }
+
+  // Without a Secret Service there is nothing to search, and without
+  // attributes every item of every application would match.
+  bool canSearchItems() {
+    return !shouldSkipKeyringWarmup() &&
+           g_hash_table_size(m_attributes.getGHashTable()) > 0;
+  }
+
+  // Items with our attributes, locked ones included. A null `schema` matches
+  // any schema. This does not load all collections, see warmupKeyring().
+  ItemList searchItems(const SecretSchema *schema, int flags) {
+    if (!canSearchItems()) {
+      return ItemList(nullptr, freeItems);
+    }
+
+    g_autoptr(GError) err = nullptr;
+    SecretService *service =
+        secret_service_get_sync(SECRET_SERVICE_OPEN_SESSION, nullptr, &err);
+    if (!service) {
+      throw LibsecretError("secret_service_get_sync", err);
+    }
+
+    ItemList items(secret_service_search_sync(
+                       service, schema, m_attributes.getGHashTable(),
+                       static_cast<SecretSearchFlags>(flags), nullptr, &err),
+                   freeItems);
+    g_object_unref(service);
+    if (err) {
+      throw LibsecretError("secret_service_search_sync", err);
+    }
+    return items;
+  }
+
+  // Removes every unlocked item with our attributes. Failing here is not
+  // fatal: the caller stores an empty item, which hides whatever is left.
+  void clearItemsOfAnySchema() {
+    if (!canSearchItems()) {
+      return;
+    }
+
+    g_autoptr(GError) err = nullptr;
+    secret_service_clear_sync(/*service=*/nullptr, /*schema=*/nullptr,
+                              m_attributes.getGHashTable(), nullptr, &err);
+    if (err) {
+      g_warning("libsecret_error: could not remove old items: %s",
+                err->message);
+    }
+  }
+
   // Older builds could end up storing items under a bogus xdg:schema value
   // instead of the intended "<application id>/FlutterSecureStorage". That
   // value depended on std::string's internal layout, so there's no safe way
@@ -249,29 +327,16 @@ private:
   // see secret_service_search_sync) and pulls forward any match whose
   // xdg:schema isn't already the current one.
   //
-  // Best-effort only: every failure path here just returns without
-  // migrating rather than throwing, so a problem reaching legacy data never
-  // breaks the read that triggered this.
-  void migrateLegacySchemaData(nlohmann::json &current) {
-    g_autoptr(GError) err = nullptr;
-    SecretService *service =
-        secret_service_get_sync(SECRET_SERVICE_OPEN_SESSION, nullptr, &err);
-    if (!service) {
-      return;
-    }
+  // Throws when legacy items exist but can't be read. Reporting them as
+  // missing would let the next write create the current item, after which this
+  // never runs again and the old data is lost to the app.
+  nlohmann::json migrateLegacySchemaData() {
+    nlohmann::json current = nlohmann::json::object();
+    const ItemList items = searchItems(
+        /*schema=*/nullptr, SECRET_SEARCH_ALL | SECRET_SEARCH_UNLOCK |
+                                SECRET_SEARCH_LOAD_SECRETS);
 
-    GList *items = secret_service_search_sync(
-        service, /*schema=*/nullptr, m_attributes.getGHashTable(),
-        static_cast<SecretSearchFlags>(SECRET_SEARCH_ALL |
-                                       SECRET_SEARCH_LOAD_SECRETS),
-        nullptr, &err);
-    g_object_unref(service);
-    if (err) {
-      return;
-    }
-
-    bool changed = false;
-    for (GList *l = items; l != nullptr; l = l->next) {
+    for (GList *l = items.get(); l != nullptr; l = l->next) {
       SecretItem *item = SECRET_ITEM(l->data);
 
       g_autoptr(GHashTable) item_attributes = secret_item_get_attributes(item);
@@ -285,7 +350,12 @@ private:
 
       SecretValue *secret_value = secret_item_get_secret(item);
       if (secret_value == nullptr) {
-        continue;  // locked, or the search above couldn't load it
+        if (secret_item_get_locked(item)) {
+          throw LibsecretError("KeyringLocked", "KeyringLocked");
+        }
+        throw LibsecretError(
+            "Libsecret error",
+            "Could not load the data stored by an older version");
       }
       const gchar *raw = secret_value_get_text(secret_value);
       if (raw != nullptr && raw[0] != '\0') {
@@ -295,7 +365,6 @@ private:
             for (auto &entry : legacy.items()) {
               if (!current.contains(entry.key())) {
                 current[entry.key()] = entry.value();
-                changed = true;
               }
             }
           }
@@ -305,15 +374,18 @@ private:
       }
       secret_value_unref(secret_value);
     }
-    if (items) {
-      g_list_free_full(items, g_object_unref);
-    }
 
-    // Legacy items are left in place: this only copies data forward, it
-    // never deletes, so a partial or repeated migration can't lose data.
-    if (changed) {
-      storeToKeyring(current);
+    // Legacy items are left in place: this only copies data forward. Only
+    // deleteKeyring() removes them.
+    if (!current.empty()) {
+      try {
+        storeToKeyring(current);
+      } catch (const LibsecretError &) {
+        // The data was read, so don't fail the read. Nothing was stored, so
+        // the next call migrates again, and a write reports its own failure.
+      }
     }
+    return current;
   }
 
   // Ensures the default keyring is accessible and distinguishes a locked
@@ -346,25 +418,12 @@ private:
     if (!collection) {
       const bool missingDefaultCollection = err == nullptr;
       if (missingDefaultCollection) {
-        g_autoptr(GError) searchError = nullptr;
-        GList *matchingItems = secret_service_search_sync(
-            service, &the_schema, m_attributes.getGHashTable(),
-            SECRET_SEARCH_NONE, nullptr, &searchError);
-        const bool hasMatchingItems = matchingItems != nullptr;
-        if (matchingItems) {
-          g_list_free_full(matchingItems, g_object_unref);
-        }
         g_object_unref(service);
 
         // With no alias and no matching item this is a fresh profile. If data
         // exists elsewhere, fail closed before a write can create a second
         // default collection and orphan the original item.
-        if (searchError) {
-          throw LibsecretError("secret_service_search_sync", searchError);
-        }
-        if (hasMatchingItems) {
-          throw LibsecretError("KeyringLocked", "KeyringLocked");
-        }
+        throwIfItemExists();
         return false;
       }
       g_object_unref(service);
@@ -387,7 +446,8 @@ private:
     g_object_unref(collection);
     g_object_unref(service);
 
-    if (n == 0) {
+    // -1 is an error, which must not pass as unlocked either.
+    if (n <= 0) {
       throw LibsecretError("KeyringLocked", "KeyringLocked");
     }
 

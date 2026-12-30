@@ -241,6 +241,61 @@ TEST(SecretStorageSchemaNameTest, SchemaNameTracksLabelAfterRelabel) {
   EXPECT_STREQ(storage.getSchemaName(), storage.getLabel());
 }
 
+// The helpers below reach the keyring without going through SecretStorage.
+static SecretSchema schemaNamed(const char* name, SecretSchemaFlags flags) {
+  return {name, flags, {{"account", SECRET_SCHEMA_ATTRIBUTE_STRING}}};
+}
+
+// Removes every item of `account`, whatever its schema.
+static void clearAccount(const char* account) {
+  const SecretSchema schema =
+      schemaNamed("fss_test", SECRET_SCHEMA_DONT_MATCH_NAME);
+  g_autoptr(GError) error = nullptr;
+  secret_password_clear_sync(&schema, nullptr, &error, "account", account,
+                             nullptr);
+  ASSERT_EQ(error, nullptr) << error->message;
+}
+
+static void storeRaw(const char* schema_name, const char* account,
+                     const char* text) {
+  const SecretSchema schema = schemaNamed(schema_name, SECRET_SCHEMA_NONE);
+  g_autoptr(GError) error = nullptr;
+  ASSERT_TRUE(secret_password_store_sync(&schema, nullptr, "fss test", text,
+                                         nullptr, &error, "account", account,
+                                         nullptr));
+}
+
+static std::string lookupRaw(const char* schema_name, const char* account) {
+  const SecretSchema schema = schemaNamed(schema_name, SECRET_SCHEMA_NONE);
+  secret_autofree gchar* text = secret_password_lookup_sync(
+      &schema, nullptr, nullptr, "account", account, nullptr);
+  return text == nullptr ? "<no item>" : text;
+}
+
+// Number of items of `account` under any schema, locked ones included.
+static guint countItems(const char* account) {
+  FHashTable attributes;
+  attributes.insert("account", account);
+  GList* items = secret_service_search_sync(
+      nullptr, nullptr, attributes.getGHashTable(), SECRET_SEARCH_ALL, nullptr,
+      nullptr);
+  const guint count = g_list_length(items);
+  g_list_free_full(items, g_object_unref);
+  return count;
+}
+
+template <typename Operation>
+static std::string errorCodeOf(Operation operation) {
+  try {
+    operation();
+  } catch (const LibsecretError& e) {
+    return e.code();
+  } catch (const std::exception& e) {
+    return std::string("unexpected exception: ") + e.what();
+  }
+  return "no error";
+}
+
 // `legacy_` and `current_` share the same "account" attribute but use
 // different schema names/labels, standing in for an old item stored under
 // a stale schema value versus the current, correct one.
@@ -248,19 +303,18 @@ class SchemaMigrationTest : public ::testing::Test {
  protected:
   void SetUp() override {
     legacy_ = std::make_unique<SecretStorage>("fss_migration_test.legacy_schema");
-    legacy_->addAttribute("account", "fss_migration_test.secureStorage");
-    legacy_->deleteKeyring();
+    legacy_->addAttribute("account", kAccount);
 
     current_ = std::make_unique<SecretStorage>("fss_migration_test.current_schema");
-    current_->addAttribute("account", "fss_migration_test.secureStorage");
-    current_->deleteKeyring();
+    current_->addAttribute("account", kAccount);
+
+    // Not deleteKeyring(): the "{}" it leaves means "already migrated".
+    clearAccount(kAccount);
   }
 
-  void TearDown() override {
-    legacy_->deleteKeyring();
-    current_->deleteKeyring();
-  }
+  void TearDown() override { clearAccount(kAccount); }
 
+  static constexpr const char* kAccount = "fss_migration_test.secureStorage";
   std::unique_ptr<SecretStorage> legacy_;
   std::unique_ptr<SecretStorage> current_;
 };
@@ -285,6 +339,115 @@ TEST_F(SchemaMigrationTest, SkipsMigrationOnceCurrentSchemaHasAnyData) {
 
 TEST_F(SchemaMigrationTest, NoLegacyDataIsNoOp) {
   EXPECT_EQ(current_->getItem("missing"), "");
+}
+
+TEST_F(SchemaMigrationTest, DeletingTheLastKeyDoesNotBringLegacyDataBack) {
+  ASSERT_TRUE(legacy_->addItem("token", "secret"));
+
+  current_->deleteItem("token");
+
+  EXPECT_TRUE(current_->readFromKeyring().empty());
+}
+
+TEST_F(SchemaMigrationTest, DeleteKeyringRemovesLegacyDataForGood) {
+  ASSERT_TRUE(legacy_->addItem("token", "secret"));
+  ASSERT_EQ(current_->getItem("token"), "secret");
+  ASSERT_EQ(countItems(kAccount), 2u);
+
+  current_->deleteKeyring();
+
+  EXPECT_TRUE(current_->readFromKeyring().empty());
+  EXPECT_EQ(lookupRaw(legacy_->getSchemaName(), kAccount), "<no item>");
+  EXPECT_EQ(lookupRaw(current_->getSchemaName(), kAccount), "{}");
+}
+
+// An item that exists but holds nothing was emptied on purpose. Old versions
+// stored "null" for deleteAll.
+TEST_F(SchemaMigrationTest, EmptyCurrentItemIsNotRefilledFromLegacyData) {
+  ASSERT_TRUE(legacy_->addItem("token", "secret"));
+
+  for (const char* emptied : {"", "null", "{}"}) {
+    storeRaw(current_->getSchemaName(), kAccount, emptied);
+    const nlohmann::json data = current_->readFromKeyring();
+    EXPECT_TRUE(data.is_object()) << "stored: '" << emptied << "'";
+    EXPECT_TRUE(data.empty()) << "stored: '" << emptied << "'";
+  }
+}
+
+TEST_F(SchemaMigrationTest, WriteKeepsLegacyDataItWasMergedWith) {
+  ASSERT_TRUE(legacy_->addItem("old", "1"));
+
+  ASSERT_TRUE(current_->addItem("new", "2"));
+
+  EXPECT_EQ(lookupRaw(current_->getSchemaName(), kAccount),
+            "{\"new\":\"2\",\"old\":\"1\"}");
+}
+
+// Items in a locked collection that is not the default one. Locks the default
+// collection and leaves it locked, so it only runs when asked to, on an
+// isolated keyring where no unlock prompt can be answered.
+TEST(LockedCollectionTest, LockedItemsAreReportedAndNeverHidden) {
+  if (g_getenv("FSS_LOCK_DEFAULT_COLLECTION") == nullptr) {
+    GTEST_SKIP() << "set FSS_LOCK_DEFAULT_COLLECTION=1 to run this against an "
+                    "isolated keyring";
+  }
+  const char* kCurrentAccount = "fss_locked_test.current";
+  const char* kLegacyAccount = "fss_locked_test.legacy";
+  clearAccount(kCurrentAccount);
+  clearAccount(kLegacyAccount);
+
+  SecretStorage current("fss_locked_test.schema");
+  current.addAttribute("account", kCurrentAccount);
+  ASSERT_TRUE(current.addItem("token", "secret"));
+
+  SecretStorage upgraded("fss_locked_test.schema");
+  upgraded.addAttribute("account", kLegacyAccount);
+  storeRaw("fss_locked_test.old_schema", kLegacyAccount,
+           "{\"token\":\"secret\"}");
+
+  g_autoptr(GError) error = nullptr;
+  SecretService* service =
+      secret_service_get_sync(SECRET_SERVICE_OPEN_SESSION, nullptr, &error);
+  ASSERT_NE(service, nullptr);
+  SecretCollection* original = secret_collection_for_alias_sync(
+      service, SECRET_COLLECTION_DEFAULT, SECRET_COLLECTION_NONE, nullptr,
+      &error);
+  ASSERT_NE(original, nullptr);
+  SecretCollection* session = secret_collection_for_alias_sync(
+      service, SECRET_COLLECTION_SESSION, SECRET_COLLECTION_NONE, nullptr,
+      &error);
+  ASSERT_NE(session, nullptr);
+  ASSERT_TRUE(secret_service_set_alias_sync(service, SECRET_COLLECTION_DEFAULT,
+                                            session, nullptr, &error));
+  GList* to_lock = g_list_append(nullptr, original);
+  EXPECT_EQ(secret_service_lock_sync(service, to_lock, nullptr, nullptr, &error),
+            1);
+  g_list_free(to_lock);
+
+  for (SecretStorage* storage : {&current, &upgraded}) {
+    EXPECT_EQ(errorCodeOf([&] { storage->readFromKeyring(); }),
+              "KeyringLocked");
+    EXPECT_EQ(errorCodeOf([&] { storage->addItem("k", "v"); }),
+              "KeyringLocked");
+    EXPECT_EQ(errorCodeOf([&] { storage->deleteItem("token"); }),
+              "KeyringLocked");
+  }
+  // Still only the locked item: nothing was created that would hide it.
+  EXPECT_EQ(countItems(kCurrentAccount), 1u);
+  EXPECT_EQ(countItems(kLegacyAccount), 1u);
+
+  EXPECT_EQ(errorCodeOf([&] { current.deleteKeyring(); }), "KeyringLocked");
+  EXPECT_EQ(countItems(kCurrentAccount), 1u);
+
+  // Locked legacy data can't be removed, but it must stay deleted.
+  upgraded.deleteKeyring();
+  EXPECT_TRUE(upgraded.readFromKeyring().empty());
+
+  EXPECT_TRUE(secret_service_set_alias_sync(service, SECRET_COLLECTION_DEFAULT,
+                                            original, nullptr, &error));
+  g_object_unref(session);
+  g_object_unref(original);
+  g_object_unref(service);
 }
 
 }  // namespace test
