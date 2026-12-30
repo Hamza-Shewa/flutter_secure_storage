@@ -21,9 +21,7 @@ import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 import java.security.GeneralSecurityException;
 import java.security.KeyStore;
-import java.util.ArrayList;
 import java.util.HashMap;
-import java.util.List;
 import java.util.Map;
 
 /**
@@ -38,7 +36,8 @@ import java.util.Map;
  * Like the darwin cross-accessibility fallback (#1269), this only fills gaps: a key that
  * already exists in current storage was written after the upgrade and wins over the legacy
  * value. By default ({@code emptyStoreOnly}) it only runs while current storage is empty,
- * since gap-filling a store the app already uses can bring back keys it has deleted;
+ * since gap-filling a store the app already uses can bring back keys it has deleted. Finding
+ * the store in use is remembered, so emptying it later doesn't bring them back either;
  * {@code fillMissing} opts into that. The legacy entries are removed once copied, so a later
  * deleteAll() can't bring them back.
  * <p>
@@ -50,8 +49,14 @@ final class LegacyEncryptedPrefsMigration {
 
     private static final String TAG = "FlutterSecureStorage";
 
-    // Written by v10 after its own ESP migration; reused so v10-migrated installs are skipped.
+    // Written by v10 after its own ESP migration, but also when it gave up on one. v10 removed the
+    // entries it copied, so entries that are still there were not, whatever this flag says.
     static final String MIGRATED_FLAG = "ENCRYPTED_PREFERENCES_MIGRATED";
+
+    // With the key prefix behind it. The app ran on current storage while ESP data was present, or
+    // deleted ESP data that could not be read.
+    private static final String SUPERSEDED_FLAG = "LegacyEncryptedPrefsSuperseded:";
+    private static final String DELETED_FLAG = "LegacyEncryptedPrefsDeleted:";
 
     static final String KEY_KEYSET_ALIAS = "__androidx_security_crypto_encrypted_prefs_key_keyset__";
     static final String VALUE_KEYSET_ALIAS = "__androidx_security_crypto_encrypted_prefs_value_keyset__";
@@ -95,26 +100,28 @@ final class LegacyEncryptedPrefsMigration {
                                 @NonNull SharedPreferences dataPrefs,
                                 @NonNull NamespacedConfigSource configSource,
                                 @Nullable StorageCipher cipher) {
-        String mode = config.getLegacyEncryptedPrefsRecovery();
-        if (FlutterSecureStorageConfig.LEGACY_ESP_RECOVERY_OFF.equals(mode)
-                || configSource.getBoolean(MIGRATED_FLAG, false)) {
+        if (FlutterSecureStorageConfig.LEGACY_ESP_RECOVERY_OFF.equals(config.getLegacyEncryptedPrefsRecovery())) {
             return;
         }
         if (!hasKeysets(dataPrefs)) {
-            markMigrated(configSource);
+            if (!configSource.getBoolean(MIGRATED_FLAG, false)) {
+                markMigrated(configSource);
+            }
             return;
         }
-        if (FlutterSecureStorageConfig.LEGACY_ESP_RECOVERY_EMPTY_STORE_ONLY.equals(mode)
-                && hasCurrentEntries(dataPrefs, config.getSharedPreferencesKeyPrefix())) {
+        if (!hasLegacyEntries(dataPrefs)) {
+            return;
+        }
+        if (!isWanted(config, dataPrefs, configSource)) {
             // The app already ran on current storage after the upgrade. Filling gaps could
             // bring back keys it deleted since (logout, disabled biometrics), so the legacy
             // data is left untouched unless the app opts into fillMissing.
-            Log.i(TAG, "Legacy EncryptedSharedPreferences data left in place: current storage is not empty");
+            Log.i(TAG, "Legacy EncryptedSharedPreferences data left in place: the app already used current storage");
             return;
         }
         if (cipher == null) {
-            // Per-operation biometric store: no cipher until the next prompt. v9 never wrote
-            // ESP data behind biometrics, so this is not expected; leave it for a later run.
+            // Per-operation biometric store: no cipher until the next prompt. Opening it only
+            // skips the prompt when isPending() found nothing, so leave it for a later run.
             Log.w(TAG, "Legacy EncryptedSharedPreferences data found, but no storage cipher is available yet");
             return;
         }
@@ -139,15 +146,89 @@ final class LegacyEncryptedPrefsMigration {
     }
 
     /** Whether opening the store would copy ESP data into it. */
-    static boolean isPending(@NonNull FlutterSecureStorageConfig config,
+    static boolean isPending(@NonNull Context context,
+                             @NonNull FlutterSecureStorageConfig config,
                              @NonNull SharedPreferences dataPrefs,
                              @NonNull NamespacedConfigSource configSource) {
+        return countRecoverable(context, config, dataPrefs, configSource) > 0;
+    }
+
+    /** How many ESP entries opening the store would copy into it. Read-only. */
+    static int countRecoverable(@NonNull Context context,
+                                @NonNull FlutterSecureStorageConfig config,
+                                @NonNull SharedPreferences dataPrefs,
+                                @NonNull NamespacedConfigSource configSource) {
+        return isWanted(config, dataPrefs, configSource) ? Math.max(0, countOwn(context, config, dataPrefs)) : 0;
+    }
+
+    /** How many ESP entries this store has, or -1 if the ESP data can't be read. Read-only. */
+    static int countOwn(@NonNull Context context,
+                        @NonNull FlutterSecureStorageConfig config,
+                        @NonNull SharedPreferences dataPrefs) {
+        if (!hasKeysets(dataPrefs) || !hasLegacyEntries(dataPrefs)) {
+            return 0;
+        }
+        if (!masterKeyExists()) {
+            return -1;
+        }
+        String fileName = config.getEffectiveDataPrefsName();
+        try {
+            return readLegacyEntries(dataPrefs, fileName, config.getSharedPreferencesKeyPrefix(),
+                    openKeyDaead(context, fileName), openValueAead(context, fileName)).size();
+        } catch (Exception e) {
+            Log.w(TAG, "Could not read the legacy EncryptedSharedPreferences data", e);
+            return -1;
+        }
+    }
+
+    /**
+     * Remembers that the app uses current storage while ESP data is present. That data is old by
+     * now, so it must not come back when the store becomes empty: by deleting entries, or by
+     * losing its key.
+     */
+    static void rememberUse(@NonNull FlutterSecureStorageConfig config,
+                            @NonNull SharedPreferences dataPrefs,
+                            @NonNull NamespacedConfigSource configSource) {
+        String flag = SUPERSEDED_FLAG + config.getSharedPreferencesKeyPrefix();
+        if (hasKeysets(dataPrefs) && !configSource.getBoolean(flag, false)
+                && hasCurrentEntries(dataPrefs, config.getSharedPreferencesKeyPrefix())) {
+            configSource.edit().putBoolean(flag, true).commit();
+        }
+    }
+
+    /** Whether the options and the history of the store allow copying its ESP data. */
+    static boolean isWanted(@NonNull FlutterSecureStorageConfig config,
+                            @NonNull SharedPreferences dataPrefs,
+                            @NonNull NamespacedConfigSource configSource) {
+        String keyPrefix = config.getSharedPreferencesKeyPrefix();
         String mode = config.getLegacyEncryptedPrefsRecovery();
-        return hasKeysets(dataPrefs)
-                && !FlutterSecureStorageConfig.LEGACY_ESP_RECOVERY_OFF.equals(mode)
-                && !configSource.getBoolean(MIGRATED_FLAG, false)
-                && !(FlutterSecureStorageConfig.LEGACY_ESP_RECOVERY_EMPTY_STORE_ONLY.equals(mode)
-                        && hasCurrentEntries(dataPrefs, config.getSharedPreferencesKeyPrefix()));
+        if (FlutterSecureStorageConfig.LEGACY_ESP_RECOVERY_OFF.equals(mode)
+                || configSource.getBoolean(DELETED_FLAG + keyPrefix, false)) {
+            return false;
+        }
+        return !FlutterSecureStorageConfig.LEGACY_ESP_RECOVERY_EMPTY_STORE_ONLY.equals(mode)
+                || !(configSource.getBoolean(SUPERSEDED_FLAG + keyPrefix, false)
+                        || hasCurrentEntries(dataPrefs, keyPrefix));
+    }
+
+    /** Whether the file holds anything that looks like an ESP entry, of any key prefix. */
+    static boolean hasLegacyEntries(@NonNull SharedPreferences dataPrefs) {
+        for (Map.Entry<String, ?> entry : dataPrefs.getAll().entrySet()) {
+            if (entry.getValue() instanceof String && looksEncrypted(entry.getKey())) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    // Tink starts what it encrypts with the byte 1 and a four byte key id.
+    private static boolean looksEncrypted(String key) {
+        try {
+            byte[] bytes = Base64.decode(key, Base64.DEFAULT);
+            return bytes.length > 5 && bytes[0] == 1;
+        } catch (IllegalArgumentException e) {
+            return false;
+        }
     }
 
     /**
@@ -170,8 +251,9 @@ final class LegacyEncryptedPrefsMigration {
         } catch (Exception e) {
             // Damaged keysets would make every later delete fail too, so this is not an error.
             Log.w(TAG, "Could not read the legacy EncryptedSharedPreferences data to delete it", e);
-            if (key == null) {
-                markMigrated(new NamespacedConfigSource(context, fileName)); // Never bring it back.
+            if (key == null) { // Never bring it back.
+                new NamespacedConfigSource(context, fileName).edit()
+                        .putBoolean(DELETED_FLAG + config.getSharedPreferencesKeyPrefix(), true).commit();
             }
             return;
         }
@@ -254,9 +336,9 @@ final class LegacyEncryptedPrefsMigration {
     }
 
     /**
-     * Copies {@code legacy} into current storage, skipping keys that already exist there,
-     * then removes the ESP entries and keysets and sets {@link #MIGRATED_FLAG}. Each step is
-     * committed before the next, so a crash at any point is safe to rerun.
+     * Copies {@code legacy} into current storage, skipping keys that already exist there, and
+     * removes the ESP entries in the same commit. The keysets go, and {@link #MIGRATED_FLAG} is
+     * set, once no other store needs them: ESP entries of other key prefixes share the file.
      */
     @NonNull
     static Result migrate(@NonNull SharedPreferences dataPrefs,
@@ -265,11 +347,10 @@ final class LegacyEncryptedPrefsMigration {
                           @NonNull StorageCipher cipher) throws Exception {
         int migrated = 0;
         int keptCurrent = 0;
-        List<String> legacyKeys = new ArrayList<>();
 
         SharedPreferences.Editor copy = dataPrefs.edit();
         for (Map.Entry<String, LegacyEntry> entry : legacy.entrySet()) {
-            legacyKeys.add(entry.getValue().storedKey);
+            copy.remove(entry.getValue().storedKey);
             if (dataPrefs.contains(entry.getKey())) {
                 keptCurrent++;
                 continue;
@@ -282,17 +363,12 @@ final class LegacyEncryptedPrefsMigration {
             throw new Exception("Failed to write migrated legacy entries");
         }
 
-        SharedPreferences.Editor cleanup = dataPrefs.edit();
-        for (String storedKey : legacyKeys) {
-            cleanup.remove(storedKey);
+        if (!hasLegacyEntries(dataPrefs)) {
+            if (!dataPrefs.edit().remove(KEY_KEYSET_ALIAS).remove(VALUE_KEYSET_ALIAS).commit()) {
+                throw new Exception("Failed to remove the legacy keysets after migration");
+            }
+            markMigrated(configSource);
         }
-        cleanup.remove(KEY_KEYSET_ALIAS);
-        cleanup.remove(VALUE_KEYSET_ALIAS);
-        if (!cleanup.commit()) {
-            throw new Exception("Failed to remove legacy entries after migration");
-        }
-
-        markMigrated(configSource);
         return new Result(migrated, keptCurrent);
     }
 

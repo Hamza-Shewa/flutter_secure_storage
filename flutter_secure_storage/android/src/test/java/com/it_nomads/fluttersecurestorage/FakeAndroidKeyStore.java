@@ -268,6 +268,7 @@ public final class FakeAndroidKeyStore {
             put("Cipher.AES/GCM/NoPadding", AesGcm.class.getName());
             put("Cipher.AES/GCM/NoPadding SupportedKeyClasses", FakeSecretKey.class.getName());
             put("Cipher.RSA/ECB/OAEPPadding", RsaOaep.class.getName());
+            put("Cipher.RSA/ECB/PKCS1Padding", RsaPkcs1.class.getName());
         }
     }
 
@@ -502,21 +503,25 @@ public final class FakeAndroidKeyStore {
     }
 
     /** Wraps and unwraps with the JDK's RSA-OAEP. */
-    public static final class RsaOaep extends CipherSpi {
+    public static class RsaOaep extends CipherSpi {
         private Cipher delegate;
 
-        private static Cipher platformCipher() {
+        String transformation() {
+            return "RSA/ECB/OAEPPadding";
+        }
+
+        private Cipher platformCipher() {
             for (Provider provider : Security.getProviders()) {
                 if (provider.getName().startsWith("AndroidKeyStore")) {
                     continue;
                 }
                 try {
-                    return Cipher.getInstance("RSA/ECB/OAEPPadding", provider);
+                    return Cipher.getInstance(transformation(), provider);
                 } catch (Exception ignored) {
                     // Not offered by this provider.
                 }
             }
-            throw new AssertionError("No RSA-OAEP provider");
+            throw new AssertionError("No provider for " + transformation());
         }
 
         @Override protected void engineInit(int opmode, Key key, AlgorithmParameterSpec params, SecureRandom random) throws InvalidKeyException, InvalidAlgorithmParameterException {
@@ -538,7 +543,13 @@ public final class FakeAndroidKeyStore {
             return delegate.unwrap(wrapped, algorithm, type);
         }
 
-        @Override protected void engineInit(int opmode, Key key, SecureRandom random) { throw new UnsupportedOperationException(); }
+        @Override protected void engineInit(int opmode, Key key, SecureRandom random) throws InvalidKeyException {
+            try {
+                engineInit(opmode, key, (AlgorithmParameterSpec) null, random);
+            } catch (InvalidAlgorithmParameterException e) {
+                throw new InvalidKeyException(e);
+            }
+        }
         @Override protected void engineInit(int opmode, Key key, AlgorithmParameters params, SecureRandom random) { throw new UnsupportedOperationException(); }
         @Override protected byte[] engineDoFinal(byte[] in, int off, int len) { throw new UnsupportedOperationException(); }
         @Override protected int engineDoFinal(byte[] in, int inOff, int len, byte[] out, int outOff) { throw new UnsupportedOperationException(); }
@@ -550,6 +561,13 @@ public final class FakeAndroidKeyStore {
         @Override protected int engineGetOutputSize(int inputLen) { return 256; }
         @Override protected byte[] engineGetIV() { return null; }
         @Override protected AlgorithmParameters engineGetParameters() { return null; }
+    }
+
+    /** The same with the PKCS1 padding of version 9. */
+    public static final class RsaPkcs1 extends RsaOaep {
+        @Override String transformation() {
+            return "RSA/ECB/PKCS1Padding";
+        }
     }
 
     /** The plugin only reads the public key from the certificate. */

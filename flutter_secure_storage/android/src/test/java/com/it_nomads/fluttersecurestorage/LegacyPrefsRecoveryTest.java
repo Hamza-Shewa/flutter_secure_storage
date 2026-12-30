@@ -1,0 +1,133 @@
+package com.it_nomads.fluttersecurestorage;
+
+import static com.it_nomads.fluttersecurestorage.StoreHarness.PREFIX;
+import static com.it_nomads.fluttersecurestorage.StoreHarness.biometric;
+import static com.it_nomads.fluttersecurestorage.StoreHarness.options;
+
+import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertNull;
+import static org.junit.Assert.assertTrue;
+
+import android.content.Context;
+
+import com.google.crypto.tink.Aead;
+import com.google.crypto.tink.DeterministicAead;
+import com.google.crypto.tink.KeyTemplates;
+import com.google.crypto.tink.KeysetHandle;
+import com.google.crypto.tink.RegistryConfiguration;
+import com.google.crypto.tink.aead.AeadConfig;
+import com.google.crypto.tink.daead.DeterministicAeadConfig;
+import com.google.crypto.tink.integration.android.AndroidKeysetManager;
+import com.it_nomads.fluttersecurestorage.crypto.EncryptedSharedPreferences;
+
+import org.junit.After;
+import org.junit.Before;
+import org.junit.Test;
+import org.junit.runner.RunWith;
+import org.robolectric.RobolectricTestRunner;
+import org.robolectric.annotation.Config;
+
+import java.security.KeyStore;
+import java.util.Map;
+
+/** When data that v9 left in EncryptedSharedPreferences is copied, and when it must stay away. */
+@RunWith(RobolectricTestRunner.class)
+@Config(sdk = 34)
+public class LegacyPrefsRecoveryTest {
+
+    private static final Map<String, Object> OFF = options("legacyEncryptedPrefsRecovery", "off");
+    private static final Map<String, Object> FILL = options("legacyEncryptedPrefsRecovery", "fillMissing");
+
+    private StoreHarness store;
+
+    @Before
+    public void setUp() throws Exception {
+        store = new StoreHarness();
+        AeadConfig.register();
+        DeterministicAeadConfig.register();
+        EncryptedSharedPreferences.forTest(StoreHarness.DATA_PREFS, store.data(),
+                        keyset(LegacyEncryptedPrefsMigration.VALUE_KEYSET_ALIAS, "AES256_GCM")
+                                .getPrimitive(RegistryConfiguration.get(), Aead.class),
+                        keyset(LegacyEncryptedPrefsMigration.KEY_KEYSET_ALIAS, "AES256_SIV")
+                                .getPrimitive(RegistryConfiguration.get(), DeterministicAead.class))
+                .edit().putString(PREFIX + "_a", "1").putString("other_b", "2").commit();
+    }
+
+    private KeysetHandle keyset(String alias, String template) throws Exception {
+        return new AndroidKeysetManager.Builder()
+                .withKeyTemplate(KeyTemplates.get(template))
+                .withSharedPref(store.context, alias, StoreHarness.DATA_PREFS)
+                .withMasterKeyUri("android-keystore://" + LegacyEncryptedPrefsMigration.MASTER_KEY_ALIAS)
+                .build()
+                .getKeysetHandle();
+    }
+
+    @After
+    public void tearDown() {
+        store.close();
+    }
+
+    private static void deleteKeystoreKey(String alias) throws Exception {
+        KeyStore keyStore = KeyStore.getInstance("AndroidKeyStore");
+        keyStore.load(null);
+        keyStore.deleteEntry(alias);
+    }
+
+    /** The app ran on current storage while the old data was still there, as 11.0 to 11.2 did. */
+    private void useStoreWithoutRecovery() {
+        store.write(OFF, "session", "x");
+        store.restart();
+    }
+
+    @Test
+    public void usedStore_oldValuesStayAwayAfterItIsEmptied() {
+        useStoreWithoutRecovery();
+        store.delete(options(), "session");
+        store.restart();
+
+        assertNull(store.read(options(), "a"));
+        store.restart();
+        assertEquals("1", store.read(FILL, "a"));
+    }
+
+    @Test
+    public void lostKey_doesNotBringOldValuesBack() throws Exception {
+        useStoreWithoutRecovery();
+        deleteKeystoreKey(Version9.alias(store) + "OAEP");
+
+        assertNull(store.read(options(), "a"));
+        assertNull(store.read(options(), "session"));
+    }
+
+    @Test
+    public void biometricsPerOperation_copiesTheData() {
+        Map<String, Object> options = biometric("requireBiometricsPerOperation", "true");
+        // 11.2.0 opened the store without a key, so it copied nothing but saved its markers.
+        Version9.putMarkers(store.context.getSharedPreferences(
+                "FlutterSecureStorageConfiguration:FlutterSecureStorage", Context.MODE_PRIVATE), Version9.GCM, Version9.GCM);
+
+        assertEquals("1", store.read(options, "a"));
+        store.restart();
+        store.prompt.shown.clear();
+        assertEquals("1", store.read(options, "a"));
+        assertEquals(1, store.prompt.shown.size());
+    }
+
+    @Test
+    public void twoKeyPrefixes_areBothCopied() {
+        assertEquals("1", store.read(options(), "a"));
+        assertEquals("1", store.read(options(), "a"));
+        store.restart();
+
+        assertEquals("2", store.read(options("preferencesKeyPrefix", "other"), "b"));
+        assertTrue(!LegacyEncryptedPrefsMigration.hasKeysets(store.data()));
+    }
+
+    @Test
+    public void flagOfVersion10WithoutACopy_isIgnored() {
+        store.context.getSharedPreferences("FlutterSecureStorageConfiguration:FlutterSecureStorage", Context.MODE_PRIVATE)
+                .edit().putBoolean(LegacyEncryptedPrefsMigration.MIGRATED_FLAG, true).commit();
+
+        assertEquals("1", store.read(options(), "a"));
+    }
+}

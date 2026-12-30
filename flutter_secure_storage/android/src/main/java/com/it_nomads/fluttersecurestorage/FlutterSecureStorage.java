@@ -189,7 +189,7 @@ public class FlutterSecureStorage {
 
     /** Whether containsKey misses v9 data until the store has been opened. */
     boolean hasPendingLegacyData() {
-        return LegacyEncryptedPrefsMigration.isPending(config, preferences, configSource);
+        return LegacyEncryptedPrefsMigration.isPending(context, config, preferences, configSource);
     }
 
     /**
@@ -218,6 +218,7 @@ public class FlutterSecureStorage {
         emptied = false;
         preferences = context.getSharedPreferences(config.getEffectiveDataPrefsName(), Context.MODE_PRIVATE);
         configSource = new NamespacedConfigSource(context, config.getEffectiveDataPrefsName());
+        LegacyEncryptedPrefsMigration.rememberUse(config, preferences, configSource);
     }
 
     private List<Object> state(FlutterSecureStorageConfig config) {
@@ -250,7 +251,7 @@ public class FlutterSecureStorage {
             return;
         }
         migration().settleBackup();
-        if (unlocksPerOperation()) {
+        if (unlocksPerOperation() && !hasPendingLegacyData()) {
             opened(null, callback);
         } else {
             unlock(step(callback, cipher -> opened(cipher, callback)), mayReset);
