@@ -1,5 +1,6 @@
 package com.it_nomads.fluttersecurestorage;
 
+import android.app.ActivityManager;
 import android.content.Context;
 import android.hardware.biometrics.BiometricPrompt;
 import android.os.Build;
@@ -36,6 +37,8 @@ final class SystemBiometricAuthenticator implements BiometricAuthenticator {
             throw new BiometricUnavailableException("Biometric authentication requires Android 9 (API 28) or higher");
         }
 
+        failInBackground();
+
         // Success, error and the negative button each complete the operation through here,
         // once: the framework prompt reports its negative button only to the button's listener.
         BiometricPromptOutcome<Cipher> outcome = new BiometricPromptOutcome<>(callback);
@@ -69,6 +72,22 @@ final class SystemBiometricAuthenticator implements BiometricAuthenticator {
                         outcome.failed(errorCode, errString);
                     }
                 });
+    }
+
+    /**
+     * Android 9 to 11 ignore a prompt from an app in the background without calling back, and the
+     * operation would wait forever. This is the same check as the system's. Later versions report
+     * the same error.
+     */
+    private static void failInBackground() throws BiometricAuthException {
+        if (Build.VERSION.SDK_INT > Build.VERSION_CODES.R) {
+            return;
+        }
+        ActivityManager.RunningAppProcessInfo process = new ActivityManager.RunningAppProcessInfo();
+        ActivityManager.getMyMemoryState(process);
+        if (process.importance > ActivityManager.RunningAppProcessInfo.IMPORTANCE_FOREGROUND_SERVICE) {
+            throw new BiometricAuthException(ERROR_CANCELED, "The app is not in the foreground");
+        }
     }
 
     @Override
