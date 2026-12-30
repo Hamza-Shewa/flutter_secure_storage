@@ -16,6 +16,8 @@ import org.junit.Test;
 import org.junit.runner.RunWith;
 import org.robolectric.RobolectricTestRunner;
 import org.robolectric.annotation.Config;
+import org.robolectric.util.ReflectionHelpers;
+import org.robolectric.util.ReflectionHelpers.ClassParameter;
 
 import java.security.InvalidKeyException;
 import java.security.KeyStoreException;
@@ -52,7 +54,9 @@ public class FailureClassifierTest {
     @Test
     @Config(sdk = {28, 32})
     public void corruptedKeyBeforeAndroid13_isLost() {
-        assertVerdict(KEY_LOST, new InvalidKeyException(new KeyStoreException("Invalid key blob")));
+        assertVerdict(KEY_LOST, new InvalidKeyException(ReflectionHelpers.callConstructor(
+                android.security.KeyStoreException.class, ClassParameter.from(int.class, -33),
+                ClassParameter.from(String.class, "Invalid key blob"))));
     }
 
     @Test

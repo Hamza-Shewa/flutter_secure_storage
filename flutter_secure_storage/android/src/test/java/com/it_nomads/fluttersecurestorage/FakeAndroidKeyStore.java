@@ -5,6 +5,7 @@ import android.security.keystore.KeyGenParameterSpec;
 import android.security.keystore.KeyInfo;
 import android.security.keystore.KeyPermanentlyInvalidatedException;
 import android.security.keystore.KeyProperties;
+import android.security.keystore.UserNotAuthenticatedException;
 
 import org.robolectric.util.ReflectionHelpers;
 
@@ -22,6 +23,7 @@ import java.security.KeyStoreSpi;
 import java.security.NoSuchAlgorithmException;
 import java.security.Principal;
 import java.security.Provider;
+import java.security.ProviderException;
 import java.security.PublicKey;
 import java.security.SecureRandom;
 import java.security.Security;
@@ -31,6 +33,7 @@ import java.security.cert.X509Certificate;
 import java.security.spec.AlgorithmParameterSpec;
 import java.security.spec.KeySpec;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Base64;
 import java.util.Collections;
 import java.util.Date;
@@ -87,6 +90,14 @@ public final class FakeAndroidKeyStore {
     private static boolean getKeyReportsInvalidation;
     private static int rsaFailuresLeft;
     private static boolean biometricEnrolled = true;
+    private static InvalidKeyException newAesKeyFailure;
+    private static boolean unlockedWithPin;
+    private static boolean biometricHardwareDown;
+    private static boolean strongBoxFails;
+    private static int hiddenLookups;
+    private static int hiddenCertificates;
+    private static byte[] scriptedBlob;
+    private static Object scriptedUnwrap;
 
     private FakeAndroidKeyStore() {}
 
@@ -98,6 +109,14 @@ public final class FakeAndroidKeyStore {
         getKeyReportsInvalidation = false;
         rsaFailuresLeft = 0;
         biometricEnrolled = true;
+        newAesKeyFailure = null;
+        unlockedWithPin = false;
+        biometricHardwareDown = false;
+        strongBoxFails = false;
+        hiddenLookups = 0;
+        hiddenCertificates = 0;
+        scriptedBlob = null;
+        scriptedUnwrap = null;
         Security.removeProvider("AndroidKeyStore");
         Security.removeProvider("AndroidKeyStoreBCWorkaround");
         Security.insertProviderAt(new KeyStoreProvider(), 1);
@@ -132,6 +151,50 @@ public final class FakeAndroidKeyStore {
     public static void failRsaUnwrapWith(InvalidKeyException failure, int times) {
         rsaFailure = failure;
         rsaFailuresLeft = times;
+    }
+
+    /** AES keys generated from now on fail with this when they are used. */
+    public static void failNewAesKeysWith(InvalidKeyException failure) {
+        newAesKeyFailure = failure;
+    }
+
+    /** Gives the AES keys the unlocked-device rule that versions up to 11.2.0 set. */
+    public static void requireUnlockedDeviceForExistingKeys() {
+        for (Entry entry : ENTRIES.values()) {
+            if (entry.key instanceof FakeSecretKey) {
+                ReflectionHelpers.setField(entry.spec, "mUnlockedDeviceRequired", true);
+            }
+        }
+    }
+
+    /** While true, keys with the unlocked-device rule refuse to work, as on a Samsung A55. */
+    public static void setUnlockedWithPin(boolean value) {
+        unlockedWithPin = value;
+    }
+
+    /** While true, good biometric-only keys look invalidated, as in AOSP without a sensor. */
+    public static void setBiometricHardwareDown(boolean down) {
+        biometricHardwareDown = down;
+    }
+
+    public static void failStrongBox() {
+        strongBoxFails = true;
+    }
+
+    /** The next {@code times} key lookups say there is no key, as before Android 12 when the Keystore is down. */
+    public static void hideKeys(int times) {
+        hiddenLookups = times;
+    }
+
+    /** The next {@code times} certificate lookups say there is none, as AOSP does on any error. */
+    public static void hideCertificates(int times) {
+        hiddenCertificates = times;
+    }
+
+    /** Unwrapping {@code wrapped} ends with {@code result}: an InvalidKeyException or raw key bytes. */
+    public static void answerRsaUnwrapOf(byte[] wrapped, Object result) {
+        scriptedBlob = wrapped;
+        scriptedUnwrap = result;
     }
 
     public static void setBiometricEnrolled(boolean enrolled) {
@@ -224,6 +287,10 @@ public final class FakeAndroidKeyStore {
 
     public static final class Store extends KeyStoreSpi {
         @Override public Key engineGetKey(String alias, char[] password) throws UnrecoverableKeyException {
+            if (hiddenLookups > 0) {
+                hiddenLookups--;
+                return null;
+            }
             Entry entry = ENTRIES.get(alias);
             if (entry != null && entry.invalidated && getKeyReportsInvalidation) {
                 throw new UnrecoverableKeyException("User changed or deleted their auth credentials");
@@ -231,6 +298,10 @@ public final class FakeAndroidKeyStore {
             return entry == null ? null : entry.key;
         }
         @Override public Certificate engineGetCertificate(String alias) {
+            if (hiddenCertificates > 0) {
+                hiddenCertificates--;
+                return null;
+            }
             Entry entry = ENTRIES.get(alias);
             return entry == null ? null : entry.certificate;
         }
@@ -244,9 +315,9 @@ public final class FakeAndroidKeyStore {
         @Override public void engineSetCertificateEntry(String a, Certificate c) { throw new UnsupportedOperationException(); }
         @Override public void engineDeleteEntry(String alias) { ENTRIES.remove(alias); }
         @Override public Enumeration<String> engineAliases() { return Collections.enumeration(new ArrayList<>(ENTRIES.keySet())); }
-        @Override public boolean engineContainsAlias(String alias) { return ENTRIES.containsKey(alias); }
+        @Override public boolean engineContainsAlias(String alias) { return hiddenLookups == 0 && ENTRIES.containsKey(alias); }
         @Override public int engineSize() { return ENTRIES.size(); }
-        @Override public boolean engineIsKeyEntry(String alias) { return ENTRIES.containsKey(alias); }
+        @Override public boolean engineIsKeyEntry(String alias) { return hiddenLookups == 0 && ENTRIES.containsKey(alias); }
         @Override public boolean engineIsCertificateEntry(String alias) { return false; }
         @Override public String engineGetCertificateAlias(Certificate cert) { return null; }
         @Override public void engineStore(OutputStream stream, char[] password) {}
@@ -273,6 +344,9 @@ public final class FakeAndroidKeyStore {
 
         @Override
         protected SecretKey engineGenerateKey() {
+            if (strongBoxFails && spec.isStrongBoxBacked()) {
+                throw new ProviderException("no StrongBox");
+            }
             byte[] raw = new byte[32];
             new SecureRandom().nextBytes(raw);
             Entry entry = new Entry();
@@ -282,6 +356,7 @@ public final class FakeAndroidKeyStore {
             entry.acceptsBiometric = true;
             entry.acceptsCredential = Build.VERSION.SDK_INT >= Build.VERSION_CODES.R
                     && (spec.getUserAuthenticationType() & KeyProperties.AUTH_DEVICE_CREDENTIAL) != 0;
+            entry.initFailure = newAesKeyFailure;
             ENTRIES.put(spec.getKeystoreAlias(), entry);
             return (SecretKey) entry.key;
         }
@@ -364,7 +439,10 @@ public final class FakeAndroidKeyStore {
             if (entry.initFailure != null) {
                 throw entry.initFailure;
             }
-            if (entry.invalidated) {
+            if (unlockedWithPin && entry.spec.isUnlockedDeviceRequired()) {
+                throw new UserNotAuthenticatedException();
+            }
+            if (entry.invalidated || (biometricHardwareDown && entry.authRequired && !entry.acceptsCredential)) {
                 throw new KeyPermanentlyInvalidatedException();
             }
             try {
@@ -450,6 +528,12 @@ public final class FakeAndroidKeyStore {
             if (rsaFailuresLeft > 0) {
                 rsaFailuresLeft--;
                 throw rsaFailure;
+            }
+            if (Arrays.equals(scriptedBlob, wrapped)) {
+                if (scriptedUnwrap instanceof InvalidKeyException) {
+                    throw (InvalidKeyException) scriptedUnwrap;
+                }
+                return new SecretKeySpec((byte[]) scriptedUnwrap, algorithm);
             }
             return delegate.unwrap(wrapped, algorithm, type);
         }

@@ -33,7 +33,7 @@ public class StoreMigrationTest {
     };
 
     /** Like a full disk: commit() changes the values in memory and reports that it failed. */
-    private static SharedPreferences withFailingCommit(SharedPreferences prefs) {
+    static SharedPreferences withFailingCommit(SharedPreferences prefs) {
         return (SharedPreferences) Proxy.newProxyInstance(StoreMigrationTest.class.getClassLoader(),
                 new Class<?>[] {SharedPreferences.class}, (proxy, method, args) -> {
                     Object result = method.invoke(prefs, args);
