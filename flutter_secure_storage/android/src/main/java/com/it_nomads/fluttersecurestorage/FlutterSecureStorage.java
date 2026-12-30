@@ -2,6 +2,8 @@ package com.it_nomads.fluttersecurestorage;
 
 import android.content.Context;
 import android.content.SharedPreferences;
+import android.os.Handler;
+import android.os.Looper;
 import android.util.Log;
 
 import androidx.annotation.NonNull;
@@ -57,6 +59,12 @@ public class FlutterSecureStorage {
     private boolean emptied;
     // Whether this instance already asked for the extra prompt that replaces an old key.
     private boolean triedToReplaceOldKey;
+
+    /** For native code. Prompts, and what follows them, run on the main thread. */
+    public FlutterSecureStorage(Context context) {
+        this(context, new SystemBiometricAuthenticator(context.getApplicationContext(),
+                new Handler(Looper.getMainLooper())::post));
+    }
 
     FlutterSecureStorage(Context context, BiometricAuthenticator authenticator) {
         this.context = context.getApplicationContext();

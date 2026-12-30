@@ -480,6 +480,17 @@ public class KeyRecoveryTest {
         assertFalse(data.contains(PREFIX + "_added"));
     }
 
+    // ---- Use without the plugin ----
+
+    @Test
+    public void storageCanBeCreatedFromNativeCode() throws Exception {
+        // getConstructor only finds public ones.
+        store.storage = FlutterSecureStorage.class.getConstructor(Context.class).newInstance(store.context);
+
+        store.write(options(), "token", "secret");
+        assertEquals("secret", store.read(options(), "token"));
+    }
+
     // ---- A reset that doesn't help ----
 
     @Test
