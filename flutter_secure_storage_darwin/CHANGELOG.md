@@ -11,7 +11,7 @@
 * **darwin:** `groupId` is now used on macOS when the data protection keychain is on. Items that were written while it was ignored are in the app's default access group, and are only found without `groupId` or with that group.
 * **darwin:** reading a Secure Enclave value that cannot be decrypted returns an error instead of `null`. Values stored without the Secure Enclave can be read with `useSecureEnclave: true`, which used to return `null`.
 * **darwin:** `readAll` returns an error when a part of the items cannot be read, for example because the device is locked, instead of leaving them out.
-* **darwin:** overwriting an item that is protected by `accessControlFlags` or `useSecureEnclave` can now show the authentication prompt. The item is updated in place, while it used to be deleted and added again. If the item can no longer be unlocked, the write fails until you call `delete` for that key.
+* **darwin:** overwriting an item that is protected by `accessControlFlags` or `useSecureEnclave` can now show the authentication prompt. The item is updated in place, while it used to be deleted and added again. If the prompt is cancelled, the write fails and the old value stays.
 * **darwin:** authentication is no longer skipped when the device was unlocked in the last 30 seconds. One call still prompts once for all the items it needs.
 
 

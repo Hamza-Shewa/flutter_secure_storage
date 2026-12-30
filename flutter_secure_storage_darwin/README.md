@@ -65,7 +65,8 @@ If you use `accessControlFlags` or `useSecureEnclave`, add a reason for using Fa
 - `useSecureEnclave` always uses access control (`userPresence` by default) and ignores `synchronizable`. On macOS it also needs `usesDataProtectionKeychain: true`. Without a Secure Enclave, as on some simulators and older Macs, the value is stored in the Keychain with the same access control.
 - Secure Enclave keys never leave the device. A value that was restored on another device cannot be decrypted, and reading it gives an error.
 - Overwriting an item that is protected by access control can show the biometric or passcode prompt, because the item is updated in place.
-- A failed write never deletes the existing item. If an item can no longer be accessed, for example because `biometryCurrentSet` was used and the enrolled biometrics changed, call `delete` for that key before writing it again.
+- A failed write never deletes the existing item.
+- A value stored with `biometryCurrentSet` is lost when the enrolled biometrics change. By Apple's published source, the item then reads as missing and the next write replaces it. This has not been tested on a device: if writing such a key keeps failing, call `delete` for it first.
 - Calls run one at a time. While one call waits for a biometric or passcode prompt, later calls wait as well.
 
 ## Usage
