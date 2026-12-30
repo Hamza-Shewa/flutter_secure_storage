@@ -204,6 +204,14 @@ public class MigrationBackup {
             .commit();
     }
 
+    /** Forgets the backup, also when its status is in the global config that is only read. */
+    static void clearBackupStatus(NamespacedConfigSource configSource) {
+        configSource.edit().remove(BACKUP_STATUS_KEY).commit();
+        if (configSource.contains(BACKUP_STATUS_KEY)) {
+            configSource.edit().putString(BACKUP_STATUS_KEY, STATUS_DELETED).commit();
+        }
+    }
+
     /**
      * Gets backup status from configSource.
      *

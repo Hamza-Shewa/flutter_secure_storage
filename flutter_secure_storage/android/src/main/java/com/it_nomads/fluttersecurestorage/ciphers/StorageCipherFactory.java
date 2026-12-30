@@ -35,26 +35,33 @@ public class StorageCipherFactory {
         final String savedStorageCipherAlgorithm = configSource.getString(ELEMENT_PREFERENCES_ALGORITHM_STORAGE, null);
 
         if (savedKeyCipherAlgorithm == null || savedStorageCipherAlgorithm == null) {
-            // No algorithm markers exist, treat as a fresh install using current defaults.
-            // v11 requires users to have migrated through v10 first; data from v9 or earlier
-            // without markers is treated as if it uses the current defaults.
-            savedKeyAlgorithm = DEFAULT_KEY_ALGORITHM;
-            savedStorageAlgorithm = DEFAULT_STORAGE_ALGORITHM;
+            // Without markers the data was most likely written by version 9 with its defaults. It
+            // can also be from 11.0 to 11.2 with migrateWithBackup, so both are tried.
+            savedKeyAlgorithm = KeyCipherAlgorithm.RSA_ECB_PKCS1Padding;
+            savedStorageAlgorithm = StorageCipherAlgorithm.AES_CBC_PKCS7Padding;
         } else {
             savedKeyAlgorithm = KeyCipherAlgorithm.fromString(savedKeyCipherAlgorithm);
             savedStorageAlgorithm = StorageCipherAlgorithm.fromString(savedStorageCipherAlgorithm);
         }
 
         final StorageCipherAlgorithm currentStorageAlgorithmTmp = StorageCipherAlgorithm.fromString(storageCipherAlgorithm);
-        currentStorageAlgorithm = (currentStorageAlgorithmTmp.minVersionCode <= Build.VERSION.SDK_INT) ? currentStorageAlgorithmTmp : DEFAULT_STORAGE_ALGORITHM;
+        currentStorageAlgorithm = (currentStorageAlgorithmTmp.minVersionCode <= Build.VERSION.SDK_INT
+                && currentStorageAlgorithmTmp != StorageCipherAlgorithm.AES_CBC_PKCS7Padding) ? currentStorageAlgorithmTmp : DEFAULT_STORAGE_ALGORITHM;
 
         // Set current key algorithm with version check
         final KeyCipherAlgorithm currentKeyAlgorithmTmp = KeyCipherAlgorithm.fromString(keyCipherAlgorithm);
-        currentKeyAlgorithm = (currentKeyAlgorithmTmp.minVersionCode <= Build.VERSION.SDK_INT) ? currentKeyAlgorithmTmp : DEFAULT_KEY_ALGORITHM;
+        currentKeyAlgorithm = (currentKeyAlgorithmTmp.minVersionCode <= Build.VERSION.SDK_INT
+                && currentKeyAlgorithmTmp != KeyCipherAlgorithm.RSA_ECB_PKCS1Padding) ? currentKeyAlgorithmTmp : DEFAULT_KEY_ALGORITHM;
     }
 
     public boolean requiresReEncryption() {
         return savedKeyAlgorithm != currentKeyAlgorithm || savedStorageAlgorithm != currentStorageAlgorithm;
+    }
+
+    /** Whether the data uses a cipher of version 9, or may do so because there are no markers. */
+    public boolean savedByVersion9() {
+        return savedKeyAlgorithm == KeyCipherAlgorithm.RSA_ECB_PKCS1Padding
+                || savedStorageAlgorithm == StorageCipherAlgorithm.AES_CBC_PKCS7Padding;
     }
 
     public boolean changedKeyAlgorithm() {
@@ -62,6 +69,9 @@ public class StorageCipherFactory {
     }
 
     public StorageCipher getSavedStorageCipher(Context context, Cipher cipher) throws Exception {
+        if (savedByVersion9()) {
+            return ExistingDataKeys.load(context, config);
+        }
         final KeyCipher keyCipher = savedKeyAlgorithm.keyCipher.apply(context, config);
         return createStorageCipher(context, keyCipher, cipher, savedStorageAlgorithm);
     }
@@ -110,7 +120,7 @@ public class StorageCipherFactory {
         return savedKeyAlgorithm.keyCipher.apply(context, config);
     }
 
-    /** The key algorithm the data uses: the saved marker, or the default if there is none. */
+    /** The key algorithm the data uses: the saved marker, or version 9's default if there is none. */
     public KeyCipherAlgorithm getSavedKeyAlgorithm() {
         return savedKeyAlgorithm;
     }
@@ -133,6 +143,30 @@ public class StorageCipherFactory {
         return configSource.getString(ELEMENT_PREFERENCES_ALGORITHM_STORAGE, null);
     }
 
+    /** The algorithm markers {key, storage} that v9 kept in the data prefs; either can be null. */
+    public static String[] readLegacyMarkers(SharedPreferences dataPrefs) {
+        return new String[] {
+                dataPrefs.getString(ELEMENT_PREFERENCES_ALGORITHM_KEY, null),
+                dataPrefs.getString(ELEMENT_PREFERENCES_ALGORITHM_STORAGE, null)};
+    }
+
+    /**
+     * Copies algorithm markers from the data prefs, where v9 stored them, into the config source,
+     * where v10+ looks, unless that already has them.
+     */
+    public static void adoptLegacyMarkers(NamespacedConfigSource configSource, SharedPreferences dataPrefs) throws Exception {
+        String[] markers = readLegacyMarkers(dataPrefs);
+        if (markers[0] == null || markers[1] == null
+                || (readSavedKeyAlgorithm(configSource) != null && readSavedStorageAlgorithm(configSource) != null)) {
+            return;
+        }
+        SharedPreferences.Editor editor = configSource.edit();
+        storeAlgorithms(editor, markers[0], markers[1]);
+        if (!editor.commit()) {
+            throw new Exception("Failed to save the algorithm markers to disk");
+        }
+    }
+
     public void storeCurrentAlgorithms(SharedPreferences.Editor editor) {
         storeAlgorithms(editor, currentKeyAlgorithm.name(), currentStorageAlgorithm.name());
     }
@@ -147,6 +181,9 @@ public class StorageCipherFactory {
     }
 
     private static String wrappedKeyPref(KeyCipherAlgorithm algorithm) {
+        if (algorithm == KeyCipherAlgorithm.RSA_ECB_PKCS1Padding) {
+            return StorageCipherImplementationAES18.WRAPPED_KEY_PREF;
+        }
         return algorithm == KeyCipherAlgorithm.AES_GCM_NoPadding
                 ? StorageCipherImplementationAES23.APP_KEY_PREF
                 : StorageCipherImplementationGCM.WRAPPED_KEY_PREF;
@@ -222,13 +259,21 @@ public class StorageCipherFactory {
      */
     public static void deleteKeyMaterial(Context context, FlutterSecureStorageConfig config,
                                          KeyCipherAlgorithm algorithm) throws Exception {
-        if (!keyPrefs(context, config).edit().remove(wrappedKeyPref(algorithm)).commit()) {
+        if (algorithm == KeyCipherAlgorithm.RSA_ECB_PKCS1Padding) {
+            ExistingDataKeys.deleteVersion9Keys(context, config);
+            return;
+        }
+        SharedPreferences.Editor editor = keyPrefs(context, config).edit().remove(wrappedKeyPref(algorithm));
+        if (algorithm == KeyCipherAlgorithm.RSA_ECB_OAEPwithSHA_256andMGF1Padding) {
+            ExistingDataKeys.keepReplacedKey(context, config, editor);
+        }
+        if (!editor.commit()) {
             throw new Exception("Failed to delete key material from disk");
         }
         try {
             if (algorithm == KeyCipherAlgorithm.AES_GCM_NoPadding) {
                 new KeyCipherImplementationAES23(context, config).deleteKey();
-            } else {
+            } else if (!ExistingDataKeys.oaepKeyIsShared(context, config)) {
                 KeyCipherImplementationRSAOAEP.deleteKey(context, config);
             }
         } catch (Exception e) {

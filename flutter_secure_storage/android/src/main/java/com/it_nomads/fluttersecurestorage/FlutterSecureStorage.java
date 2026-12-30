@@ -11,6 +11,7 @@ import androidx.annotation.NonNull;
 import com.it_nomads.fluttersecurestorage.ciphers.AuthPolicy;
 import com.it_nomads.fluttersecurestorage.ciphers.BiometricNamespaceKeyRecovery;
 import com.it_nomads.fluttersecurestorage.ciphers.BiometricUnavailableException;
+import com.it_nomads.fluttersecurestorage.ciphers.ExistingDataKeys;
 import com.it_nomads.fluttersecurestorage.ciphers.KeyCipherAlgorithm;
 import com.it_nomads.fluttersecurestorage.ciphers.KeyCipherImplementationAES23;
 import com.it_nomads.fluttersecurestorage.ciphers.KeyLostException;
@@ -91,11 +92,13 @@ public class FlutterSecureStorage {
     public void read(String key, SecurePreferencesCallback<String> callback) {
         withStorageCipher(step(callback, cipher -> {
             String stored = preferences.getString(key, null);
-            String value = null;
+            String value;
             try {
                 value = stored == null ? null : StoreMigration.decode(cipher, stored);
             } catch (Exception e) {
-                discardDamagedEntries(Collections.singletonList(key), e);
+                recoverOrDiscard(Collections.singletonList(key), e, cipher,
+                        step(callback, recovered -> callback.onSuccess(recovered.get(key))));
+                return;
             }
             callback.onSuccess(value);
         }));
@@ -118,10 +121,16 @@ public class FlutterSecureStorage {
                     firstError = firstError == null ? e : firstError;
                 }
             }
-            if (!damaged.isEmpty()) {
-                discardDamagedEntries(damaged, firstError);
+            if (damaged.isEmpty()) {
+                callback.onSuccess(all);
+                return;
             }
-            callback.onSuccess(all);
+            recoverOrDiscard(damaged, firstError, cipher, step(callback, recovered -> {
+                for (Map.Entry<String, String> entry : recovered.entrySet()) {
+                    all.put(entry.getKey().substring(entryPrefix().length()), entry.getValue());
+                }
+                callback.onSuccess(all);
+            }));
         }));
     }
 
@@ -153,11 +162,11 @@ public class FlutterSecureStorage {
     }
 
     private void deleteEntries(List<String> keys) throws Exception {
-        boolean hasBackup = MigrationBackup.getBackupStatus(configSource, config) != null;
+        Map<String, String> backups = migration().backups();
         SharedPreferences.Editor editor = preferences.edit();
         for (String key : keys) {
             editor.remove(key);
-            if (hasBackup) {
+            if (backups.containsKey(key + MigrationBackup.BACKUP_SUFFIX)) {
                 editor.remove(key + MigrationBackup.BACKUP_SUFFIX);
             }
         }
@@ -234,6 +243,17 @@ public class FlutterSecureStorage {
     private void open(SecurePreferencesCallback<Void> callback, boolean mayReset) {
         run(callback, () -> {
             StoreMigration.finishInterrupted(preferences, configSource);
+            StorageCipherFactory.adoptLegacyMarkers(configSource, preferences);
+            if (mayPrompt(context, config)) {
+                try {
+                    ExistingDataKeys.releaseBiometricAlias(context, config);
+                } catch (Exception e) {
+                    if (FailureClassifier.classify(e) != FailureClassifier.Verdict.KEY_LOST) {
+                        throw e;
+                    }
+                    Log.w(TAG, "A data key of version 9 is lost", e);
+                }
+            }
             if (isBiometric(StoreMigration.savedKeyAlgorithm(preferences, configSource))) {
                 recoverBiometricNamespaceKey(mayReset, step(callback, unused -> openHere(callback, mayReset)));
             } else {
@@ -246,11 +266,14 @@ public class FlutterSecureStorage {
     private void openHere(SecurePreferencesCallback<Void> callback, boolean mayReset) throws Exception {
         storageCipherFactory = new StorageCipherFactory(configSource,
                 config.getPrefOptionKeyCipherAlgorithm(), config.getPrefOptionStorageCipherAlgorithm(), config);
-        if (storageCipherFactory.requiresReEncryption() && StoreMigration.hasEntries(preferences)) {
-            migrate(callback, mayReset);
+        StoreMigration migration = migration();
+        migration.restoreBackedUpKeys();
+        if (StoreMigration.hasEntries(preferences) && (migration.needsNewKey()
+                || migration.hasWrongMarkers() || !migration.backups().isEmpty())) {
+            migrate(migration, callback, mayReset);
             return;
         }
-        migration().settleBackup();
+        migration.forgetBackup();
         if (unlocksPerOperation() && !hasPendingLegacyData()) {
             opened(null, callback);
         } else {
@@ -340,9 +363,24 @@ public class FlutterSecureStorage {
         });
     }
 
-    private void unlockSaved(SecurePreferencesCallback<StorageCipher> callback) {
+    private void unlockSaved(StoreMigration migration, SecurePreferencesCallback<StorageCipher> callback) {
         run(callback, () -> {
-            if (!isBiometric(storageCipherFactory.getSavedKeyAlgorithm())) {
+            boolean isBiometric = isBiometric(storageCipherFactory.getSavedKeyAlgorithm());
+            if (migration.hasWrongMarkers()) {
+                if (isBiometric || isBiometric(storageCipherFactory.getCurrentKeyAlgorithm())) {
+                    // Data under the current biometric key is read when that one is unlocked.
+                    callback.onSuccess(migration.existingKeys());
+                } else {
+                    unlockBiometric(null, callback);
+                }
+            } else if (storageCipherFactory.savedByVersion9()) {
+                ExistingDataKeys keys = migration.existingKeys();
+                if (keys.isEmpty()) {
+                    throw keys.failure() != null ? keys.failure()
+                            : new KeyLostException("The data key of version 9 is missing");
+                }
+                callback.onSuccess(keys);
+            } else if (!isBiometric) {
                 callback.onSuccess(StorageCipherFactory.unwrapPatiently(context, config,
                         () -> storageCipherFactory.getSavedStorageCipher(context, null)));
             } else if (new KeyCipherImplementationAES23(context, config).hasAppKey()) {
@@ -488,12 +526,58 @@ public class FlutterSecureStorage {
         discardEntries(keys);
     }
 
+    /** Leaves out entries that another key of this store still decrypts: reading them recovers them. */
     private void discardEntries(List<String> keys) throws Exception {
-        if (!keys.isEmpty()) {
+        if (keys.isEmpty()) {
+            return;
+        }
+        ExistingDataKeys existingKeys = migration().existingKeys();
+        StoreMigration.throwIfLossIsUnproven(existingKeys);
+        List<String> lost = new ArrayList<>();
+        for (String key : keys) {
+            if (!StoreMigration.decrypts(existingKeys, preferences.getAll().get(key))) {
+                lost.add(key);
+            }
+        }
+        if (!lost.isEmpty()) {
             UpgradeInspector.markDiscarded(configSource);
-            deleteEntries(keys);
+            deleteEntries(lost);
             emptied = ownKeys().isEmpty();
         }
+    }
+
+    /**
+     * Tries the other keys of this store on entries that {@code cipher} can't decrypt, because an
+     * older version could leave some behind in a migration. Only what none decrypts is damaged.
+     */
+    private void recoverOrDiscard(List<String> keys, Exception reason, StorageCipher cipher,
+                                  SecurePreferencesCallback<Map<String, String>> callback) throws Exception {
+        StoreMigration migration = migration();
+        Map<String, String> recovered = new HashMap<>();
+        List<String> rest = migration.recover(keys, migration.existingKeys(), cipher, recovered);
+        if (!rest.isEmpty()) {
+            StoreMigration.throwIfLossIsUnproven(migration.existingKeys());
+            if (!isBiometric(storageCipherFactory.getCurrentKeyAlgorithm())
+                    && new KeyCipherImplementationAES23(context, config).hasAppKey()) {
+                SecurePreferencesCallback<StorageCipher> onUnlocked = step(callback, other -> {
+                    List<String> damaged = migration.recover(rest, other, cipher, recovered);
+                    if (!damaged.isEmpty()) {
+                        discardDamagedEntries(damaged, reason);
+                    }
+                    callback.onSuccess(recovered);
+                });
+                run(orElse(onUnlocked, e -> {
+                    if (FailureClassifier.classify(e) != FailureClassifier.Verdict.KEY_LOST) {
+                        throw e;
+                    }
+                    discardDamagedEntries(rest, reason);
+                    callback.onSuccess(recovered);
+                }), next -> unlockBiometric(null, next));
+                return;
+            }
+            discardDamagedEntries(rest, reason);
+        }
+        callback.onSuccess(recovered);
     }
 
     // ------------------------------------------------------------------------
@@ -508,31 +592,44 @@ public class FlutterSecureStorage {
      * Re-encrypts the store for the configured algorithm. Both keys are unlocked before anything
      * is written, so a prompt that isn't answered leaves the store readable with the old key.
      */
-    private void migrate(SecurePreferencesCallback<Void> callback, boolean mayReset) throws Exception {
+    private void migrate(StoreMigration migration, SecurePreferencesCallback<Void> callback,
+                         boolean mayReset) throws Exception {
         KeyCipherAlgorithm from = storageCipherFactory.getSavedKeyAlgorithm();
-        if (!config.shouldMigrateOnAlgorithmChange()) {
+        // Otherwise an older version already changed the markers, or left only a backup.
+        boolean isRequested = storageCipherFactory.requiresReEncryption();
+        if (isRequested && !config.shouldMigrateOnAlgorithmChange()) {
             if (!config.shouldDeleteOnFailure()) {
                 throw new Exception("The algorithm of this store changed. Enable migrateOnAlgorithmChange=true "
                         + "to keep its data, or resetOnError=true to delete it.");
             }
+            if (migration.hasForeignEntries()) {
+                throw new Exception("The algorithm of this store changed, but stores with another "
+                        + "preferencesKeyPrefix use the same file and would lose their data too. Enable "
+                        + "migrateOnAlgorithmChange=true, or give each store its own storageNamespace.");
+            }
             Log.w(TAG, "Algorithm changed with migrateOnAlgorithmChange=false. Deleting the old data.");
             // Not the old key: other stores can still be using it.
-            discardEntries(ownKeys());
+            UpgradeInspector.markDiscarded(configSource);
+            deleteEntries(ownKeys());
             saveAlgorithms();
             open(callback, false);
             return;
         }
 
         Log.i(TAG, "Migrating stored data from " + from + " to " + storageCipherFactory.getCurrentKeyAlgorithm());
-        StoreMigration migration = migration();
-        migration.restoreBackedUpKeys();
+        boolean keepsKey = !isRequested && !migration.hasWrongMarkers();
         SecurePreferencesCallback<StorageCipher> onUnlocked = step(callback, savedCipher -> {
             StoreMigration.Contents contents = migration.decrypt(savedCipher);
-            if (!contents.damagedKeys.isEmpty() && !config.shouldDeleteOnFailure()) {
-                throw new Exception("Migration stopped, nothing was changed: " + contents.damagedKeys.size()
-                        + " stored entries can't be decrypted", contents.firstError);
-            }
-            unlockMigrationTarget(step(callback, cipher -> {
+            SecurePreferencesCallback<StorageCipher> onTarget = step(callback, cipher -> {
+                migration.complete(contents, cipher);
+                if (!contents.damagedKeys.isEmpty() && !config.shouldDeleteOnFailure()) {
+                    if (!isRequested) {
+                        opened(cipher, callback); // The rest is readable. Keep the backup for later.
+                        return;
+                    }
+                    throw new Exception("Migration stopped, nothing was changed: " + contents.damagedKeys.size()
+                            + " stored entries can't be decrypted", contents.firstError);
+                }
                 migration.write(contents, cipher);
                 if (!contents.damagedKeys.isEmpty()) {
                     Log.w(TAG, "Dropped " + contents.damagedKeys.size() + " damaged entries", contents.firstError);
@@ -542,9 +639,14 @@ public class FlutterSecureStorage {
                 storageCipherFactory = new StorageCipherFactory(configSource,
                         config.getPrefOptionKeyCipherAlgorithm(), config.getPrefOptionStorageCipherAlgorithm(), config);
                 opened(cipher, callback);
-            }), true);
+            });
+            if (keepsKey) {
+                onTarget.onSuccess(savedCipher);
+            } else {
+                unlockMigrationTarget(onTarget, true);
+            }
         });
-        unlockSaved(orElse(onUnlocked, e -> {
+        unlockSaved(migration, orElse(onUnlocked, e -> {
             if (!mayReset || !canStartOver(e)) {
                 throw e;
             }
