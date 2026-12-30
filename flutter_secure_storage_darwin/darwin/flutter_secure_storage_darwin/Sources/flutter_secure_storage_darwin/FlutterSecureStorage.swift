@@ -241,6 +241,8 @@ class FlutterSecureStorage {
     }
 
     private static let wrappedKeyPrefix = "fss.wrapped."
+    /// A short-lived item without a value (see `replaceLockedItem`). `readAll` skips the prefix.
+    private static let probeAccount = wrappedKeyPrefix + "fss.probe"
 
     private let keychain: KeychainClient
 
@@ -500,8 +502,8 @@ class FlutterSecureStorage {
     ///
     /// The update matches on identity only and always carries the protection attributes. That way it
     /// also reaches items stored under another accessibility level, the pre-0.3.0 envelope or other
-    /// flags, and never leaves them with their old, possibly weaker, protection. An existing item is
-    /// never deleted: when a write fails, the previous value is still there.
+    /// flags, and never leaves them with their old, possibly weaker, protection. When a write fails,
+    /// the previous value is still there.
     private func store(_ data: Data, account: String, params: KeychainQueryParameters) throws {
         let protection = try protectionAttributes(params)
         let synchronizable = isSynchronizable(params)
@@ -513,15 +515,19 @@ class FlutterSecureStorage {
             changes.merge(protection) { _, new in new }
         }
 
+        var attributes = identity
+        attributes.merge(changes) { _, new in new }
+        attributes.merge(protection) { _, new in new }
+        if attributes[kSecAttrAccessControl] != nil {
+            // Always false here (see validateForWrite), and not meant to accompany access control.
+            attributes.removeValue(forKey: kSecAttrSynchronizable)
+        }
+
         var status = keychain.update(identity, changes)
+        if status == errSecInteractionNotAllowed, !requiresAccessControl(params), !usesFileKeychain(params) {
+            status = replaceLockedItem(identity, with: attributes)
+        }
         if status == errSecItemNotFound {
-            var attributes = identity
-            attributes.merge(changes) { _, new in new }
-            attributes.merge(protection) { _, new in new }
-            if attributes[kSecAttrAccessControl] != nil {
-                // Always false here (see validateForWrite), and not meant to accompany access control.
-                attributes.removeValue(forKey: kSecAttrSynchronizable)
-            }
             status = keychain.add(attributes)
 
             if status == errSecDuplicateItem {
@@ -539,6 +545,28 @@ class FlutterSecureStorage {
                 throw OSSecError(status: status, message: "The value was stored, but the old copy in the default access group could not be removed.")
             }
         }
+    }
+
+    /// Replaces an item that can't be updated because the device is locked.
+    ///
+    /// An update has to decrypt the old item, for example one stored as `unlocked`, even if the new
+    /// level is available on a locked device. Deleting doesn't. The old item is only deleted after
+    /// a probe with the same attributes was stored, which shows that adding the new one works.
+    /// The two steps can't be made one: if the process is killed in between, the item is gone.
+    private func replaceLockedItem(_ identity: [CFString: Any], with attributes: [CFString: Any]) -> OSStatus {
+        var probeIdentity = identity
+        probeIdentity[kSecAttrAccount] = FlutterSecureStorage.probeAccount
+        var probe = attributes
+        probe[kSecAttrAccount] = FlutterSecureStorage.probeAccount
+        probe[kSecValueData] = Data()
+
+        _ = keychain.delete(probeIdentity) // Left behind if the process was killed here before.
+        guard keychain.add(probe) == errSecSuccess else { return errSecInteractionNotAllowed }
+        _ = keychain.delete(probeIdentity)
+
+        let status = keychain.delete(identity)
+        guard status == errSecSuccess || status == errSecItemNotFound else { return status }
+        return keychain.add(attributes)
     }
 
     /// Finds an item in the access group of the parameters only (see `searchScopes`).
