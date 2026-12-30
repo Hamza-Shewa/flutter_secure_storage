@@ -147,18 +147,17 @@ abstract class AppleOptions extends Options {
   final bool? isNegative;
 
   /// `kSecAttrCreationDate`: **Unique**.
-  /// The creation date of the keychain item. Automatically set by the system
-  /// when an item is created.
+  /// Has no effect: the system sets the creation date of an item, and this
+  /// value is not used.
   final DateTime? creationDate;
 
   /// `kSecAttrModificationDate`: **Unique**.
-  /// The last modification date of the keychain item. Automatically updated
-  /// when an item is modified.
+  /// Has no effect: the system sets the modification date of an item, and this
+  /// value is not used.
   final DateTime? lastModifiedDate;
 
   /// `kSecMatchLimit`: **Action-Specific**.
-  /// Specifies the maximum number of results to return in a query.
-  /// For example, `1` for a single result, or `all` for all matching results.
+  /// Has no effect: `readAll` always returns all items.
   final int? resultLimit;
 
   /// `kSecReturnPersistentRef`: **Action-Specific**.
