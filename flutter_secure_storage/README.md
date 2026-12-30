@@ -2,12 +2,12 @@
 
 [![Pub Version](https://img.shields.io/pub/v/flutter_secure_storage.svg)](https://pub.dev/packages/flutter_secure_storage)
 [![Pub Version Prerelease](https://img.shields.io/pub/v/flutter_secure_storage.svg?include_prereleases)](https://pub.dev/packages/flutter_secure_storage)
-[![Build Status](https://github.com/mogol/flutter_secure_storage/actions/workflows/code-quality.yml/badge.svg)](https://github.com/juliansteenbakker/flutter_secure_storage/actions/workflows/code-quality.yml)
+[![Build Status](https://github.com/juliansteenbakker/flutter_secure_storage/actions/workflows/ci.yml/badge.svg)](https://github.com/juliansteenbakker/flutter_secure_storage/actions/workflows/ci.yml)
 [![Code Quality: Very Good Analysis](https://img.shields.io/badge/style-very_good_analysis-B22C89.svg)](https://pub.dev/packages/very_good_analysis)
 [![Codecov](https://codecov.io/gh/juliansteenbakker/flutter_secure_storage/graph/badge.svg?token=UUVTJ6MS4A)](https://codecov.io/gh/juliansteenbakker/flutter_secure_storage)
 [![GitHub Sponsors](https://img.shields.io/github/sponsors/juliansteenbakker)](https://github.com/sponsors/juliansteenbakker)
 
-A Flutter plugin to securely store sensitive data in a key-value pair format using platform-specific secure storage solutions. It supports Android, iOS, macOS, Windows, and Linux.
+A Flutter plugin to securely store sensitive data in a key-value pair format using platform-specific secure storage solutions. It supports Android, iOS, macOS, Windows, Linux, and Web.
 
 ## Features
 
@@ -18,14 +18,10 @@ A Flutter plugin to securely store sensitive data in a key-value pair format usi
 - **Customizable Options**: Configure encryption algorithms, accessibility attributes, biometric requirements, and more.
 
 ## Important notice for Android
-Version 10.0.0 introduces a major security update with custom cipher implementations. The deprecated Jetpack Security library's `encryptedSharedPreferences` is no longer recommended.
-
-**Key Changes:**
-- New default ciphers: RSA OAEP (key cipher) + AES-GCM (storage cipher)
-- New `AndroidOptions()` and `AndroidOptions.biometric()` constructors
-- Automatic migration from old ciphers via `migrateOnAlgorithmChange` (enabled by default)
-- Minimum Android SDK is 24 (Android 7.0+) since version 11
-- Enhanced biometric authentication with graceful degradation
+- Data is encrypted with AES-GCM. By default its key is protected by RSA OAEP, and with `AndroidOptions.biometric()` by a key that can require authentication.
+- The minimum Android version is 7.0 (API 24).
+- Data of version 9 is migrated automatically, also without installing version 10 first. See [Upgrading from version 9](#upgrading-from-version-9).
+- Going back to an older version can delete data. See [Going back to an older version](#going-back-to-an-older-version).
 
 ## Important notice for Web
 flutter_secure_storage only works on HTTPS or localhost environments. [Please see this issue for more information.](https://github.com/juliansteenbakker/flutter_secure_storage/issues/320#issuecomment-976308930)
@@ -44,6 +40,30 @@ flutter_secure_storage: ^<latest_version>
 Then run:
 
 `flutter pub get`
+
+### Using this package from git
+
+The platform code for iOS, macOS, Linux, Windows and Web is in separate packages. A git dependency on `flutter_secure_storage` alone still gets those from pub.dev, without the changes in the repository. Override them with the same `ref`:
+
+```yaml
+dependencies:
+  flutter_secure_storage:
+    git: {url: "https://github.com/<owner>/flutter_secure_storage.git", ref: "<commit>", path: flutter_secure_storage}
+
+dependency_overrides:
+  flutter_secure_storage_darwin:
+    git: {url: "https://github.com/<owner>/flutter_secure_storage.git", ref: "<commit>", path: flutter_secure_storage_darwin}
+  flutter_secure_storage_linux:
+    git: {url: "https://github.com/<owner>/flutter_secure_storage.git", ref: "<commit>", path: flutter_secure_storage_linux}
+  flutter_secure_storage_platform_interface:
+    git: {url: "https://github.com/<owner>/flutter_secure_storage.git", ref: "<commit>", path: flutter_secure_storage_platform_interface}
+  flutter_secure_storage_web:
+    git: {url: "https://github.com/<owner>/flutter_secure_storage.git", ref: "<commit>", path: flutter_secure_storage_web}
+  flutter_secure_storage_windows:
+    git: {url: "https://github.com/<owner>/flutter_secure_storage.git", ref: "<commit>", path: flutter_secure_storage_windows}
+```
+
+`dependency_overrides` only work in the `pubspec.yaml` of the app itself. Check `pubspec.lock` afterwards: all six packages must have `source: git` and the same `resolved-ref`.
 
 ## Usage
 
@@ -138,14 +158,14 @@ Add the following to your `android/app/src/main/AndroidManifest.xml`:
 </application>
 ```
 
-#### Encryption Options (Version 10.0.0+)
+#### Encryption options
 
-Version 10 introduces new cipher options and biometric support. Choose the configuration that fits your security requirements:
+Choose the configuration that fits your security requirements:
 
 | Constructor                                                                                              | Key Cipher                            | Storage Cipher    | Biometric Support | Description                                                                                                                                          |
 |----------------------------------------------------------------------------------------------------------|---------------------------------------|-------------------|-------------------|------------------------------------------------------------------------------------------------------------------------------------------------------|
 | `AndroidOptions()`                                                                                       | RSA/ECB/OAEPWithSHA-256AndMGF1Padding | AES/GCM/NoPadding | No                | **Default.** Standard secure storage with RSA OAEP key wrapping. Strong authenticated encryption without biometrics. Recommended for most use cases. |
-| `AndroidOptions.biometric(enforceBiometrics: false)`                                                     | AES/GCM/NoPadding                     | AES/GCM/NoPadding | Optional          | KeyStore-based with optional biometric authentication. Gracefully degrades if biometrics unavailable.                                                |
+| `AndroidOptions.biometric(enforceBiometrics: false)`                                                     | AES/GCM/NoPadding                     | AES/GCM/NoPadding | Optional          | KeyStore-based with optional biometric authentication. Stores data without it if the device can't do it.                                             |
 | `AndroidOptions.biometric(enforceBiometrics: true)`                                                      | AES/GCM/NoPadding                     | AES/GCM/NoPadding | Required          | KeyStore-based requiring biometric/PIN authentication. Throws error if device security not available. Requires API 28+.    |
 | `AndroidOptions.biometric(enforceBiometrics: true, biometricType: AndroidBiometricType.strongBiometricOnly)` | AES/GCM/NoPadding                 | AES/GCM/NoPadding | Required (strong) | Same as above but restricts authentication to Class 3 (strong) biometrics only. Device credentials (PIN/pattern/password) are rejected.              |
 
@@ -164,6 +184,7 @@ For advanced users, all combinations below are supported using the `AndroidOptio
 - **`enforceBiometrics` parameter** (default: `false`):
     - `false`: Stores the data without biometric protection if the device can't do the authentication that is asked for
     - `true`: Returns an error in that case, and stores nothing
+    - Only works with `AndroidOptions.biometric()` or `KeyCipherAlgorithm.AES_GCM_NoPadding`. `AndroidOptions(enforceBiometrics: true)` uses the RSA key cipher, which **never asks for authentication**. As a `const` this does not compile, otherwise it fails an assertion in debug builds.
 
 #### Changing the encryption or biometric options
 
@@ -172,6 +193,28 @@ When the key algorithm changes, for example from `AndroidOptions()` to `AndroidO
 A change of `enforceBiometrics` or `biometricType` is also applied on the next call. An existing key then gets the new protection, which can take two prompts: one for the old key and one for the new key.
 
 Use one set of options per store. Instances with different options on the same store migrate it back and forth. Give each its own `storageNamespace` instead, which separates the data, the keys and the settings.
+
+> **Warning:** A new `storageNamespace` is a new, empty store. Values that are already saved stay in the old store and are not found any more, so move them before the first use:
+
+```dart
+const shared = FlutterSecureStorage();
+const pinStorage = FlutterSecureStorage(
+  aOptions: AndroidOptions.biometric(storageNamespace: 'pin'),
+);
+
+/// Call this on startup, before using [pinStorage].
+Future<void> movePin() async {
+  // On other platforms both are the same store, and this would delete the value.
+  if (kIsWeb || defaultTargetPlatform != TargetPlatform.android) return;
+
+  final pin = await shared.read(key: 'pin');
+  if (pin == null) return; // Moved already, or never saved.
+  await pinStorage.write(key: 'pin', value: pin);
+  await shared.delete(key: 'pin');
+}
+```
+
+The `sharedPreferencesName` option of version 10 and older is the exception: the same name as `storageNamespace` opens the same data.
 
 `migrateWithBackup` is still accepted but no longer needed, because every migration now works as described above. Backups that an older version left behind are still restored.
 
@@ -182,7 +225,11 @@ With `resetOnError: true` (the default) the plugin deletes data that can never b
 - the whole store, when its key is lost, for example after a backup was restored on another phone;
 - a single entry, when only that entry is damaged.
 
-Temporary problems, such as a cancelled prompt, a lockout or a locked phone, always return an error and never delete anything. The same goes for errors of a biometric key that don't prove the key is lost. Call `checkUpgradeStatus()` to find out whether data was discarded.
+The call then continues with what is left, so reading a deleted value returns `null` and no error. Call `checkUpgradeStatus()` to find out whether data was discarded.
+
+Temporary problems, such as a cancelled prompt, a lockout or a locked phone, always return an error and never delete anything. The same goes for errors that don't prove the key is lost, also with the default options. If such an error doesn't go away, call `deleteAll()` to start over.
+
+If the new key can't be used after the store was deleted, you get a `PlatformException` whose message starts with `STORAGE_RESET_FAILED`. The data is gone by then.
 
 With `resetOnError: false` nothing is deleted and you get the error. Call `deleteAll()` to start over.
 
@@ -256,19 +303,18 @@ With `enforceBiometrics: false`, a store that was created without biometrics get
 - **PIN, pattern or password in the prompt**: Android 11 (API 30)
 - **Permissions**: `USE_BIOMETRIC` permission in AndroidManifest.xml
 
-#### Migration from Version 9.x
+#### Upgrading from version 9
 
-Version 10 automatically migrates data from older cipher algorithms when `migrateOnAlgorithmChange: true` (enabled by default). If you were using `encryptedSharedPreferences` in version 9, the data will be automatically migrated to the new cipher implementation.
+You can go straight from version 9 to this version. Existing data is migrated on the first `read`, `readAll`, `write` or `containsKey`:
 
-To disable automatic migration:
+- Data that was saved with the default options of version 9 (RSA PKCS1 and AES-CBC) is encrypted again with the current ciphers. This needs `migrateOnAlgorithmChange: true`, the default. With `false` the old data is not migrated, and is **deleted** if `resetOnError` is `true`.
+- Data that was saved with `encryptedSharedPreferences: true` is copied while the current store is still empty. Use `legacyEncryptedPrefsRecovery` to change that.
 
-```dart
-final storage = FlutterSecureStorage(
-  aOptions: AndroidOptions(
-    migrateOnAlgorithmChange: false,
-  ),
-);
-```
+If you used `sharedPreferencesName`, pass the same name as `storageNamespace`.
+
+#### Going back to an older version
+
+Older versions can't read a biometric key that this version replaced. With `resetOnError: true` they then **delete that store**. This version replaces a biometric key when its protection changes, and once for keys that were made by version 11.2.0 or older. Test a rollback before you need one, and don't keep the only copy of important data in a biometric store.
 
 ### macOS & iOS
 
@@ -330,6 +376,39 @@ final storage = Platform.isMacOS
 
 This falls back to the legacy (non-data-protection) Keychain, which doesn't require `keychain-access-groups` or a provisioning profile.
 
+#### Troubleshooting: Key lookup returns null after hot restart on iOS
+
+If your app returns `null` when reading keys after a hot restart on a physical iOS device, this is typically caused by missing or incorrectly configured Keychain Sharing entitlements across all build modes.
+
+**Step 1 — Add Keychain Sharing capability in Xcode**
+
+Open your project in Xcode. Click on **Runner** in the left bar, then click **Runner** under Targets. Go to **Signing and Capabilities**, click **+ Capability**, search for **Keychain Sharing** and add it. Click on each sub-tab (**Debug**, **Profile**, **Release**) and make sure the capability is present. If it is not, press **+** in **Keychain Groups** and a prompt will appear to create the entitlements file.
+
+This generates the following entitlement files:
+- `Runner/Runner.entitlements`
+- `Runner/RunnerDebug.entitlements`
+- `Runner/RunnerProfile.entitlements`
+
+**Step 2 — Set Code Signing Entitlements paths in Build Settings**
+
+In Xcode, click **Runner** in the left bar, then click **Runner** under **Project** (not Targets). Go to **Build Settings** and search for **Code Signing Entitlements**. Manually enter the relative path for all three build modes:
+
+- Debug: `Runner/RunnerDebug.entitlements`
+- Profile: `Runner/RunnerProfile.entitlements`
+- Release: `Runner/Runner.entitlements`
+
+**Step 3 — Clean and rebuild**
+
+```bash
+flutter clean
+rm -Rf ios/Pods
+flutter pub get
+cd ios && pod install && cd ..
+flutter run
+```
+
+After completing these steps, key lookups should work correctly after hot restart on physical iOS devices.
+
 ### Web
 
 Flutter Secure Storage uses an experimental implementation using WebCrypto. Use at your own risk at this time. Feedback welcome to improve it. The intent is that the browser is creating the private key, and as a result, the encrypted strings in local_storage are not portable to other browsers or other machines and will only work on the same domain.
@@ -341,9 +420,14 @@ Please see:
 - https://developer.mozilla.org/en-US/docs/Web/HTTP/Headers/Strict-Transport-Security
 - https://www.netsparker.com/blog/web-security/http-security-headers/
 
+Good to know:
+
+- `WebOptions.publicKey` is the name of the store. `WebOptions.dbName` is not used: stores that differ only in `dbName` share their data.
+- `read` throws a `PlatformException` with code `decryption_failed` if a value can't be decrypted, for example after the key in the browser storage was changed. `readAll` leaves such values out and logs them, and only throws if it can't decrypt any value. Neither deletes them.
+
 #### application-specific key option
 
-On the web, all keys are stored in LocalStorage. flutter_secure_storage has an option for the web to wrap this stored key with an application-specific key to make it more difficult to analyze.
+On the web, all keys are stored in LocalStorage. flutter_secure_storage has an option for the web to wrap this stored key with an application-specific key to make it more difficult to analyze. Both values are Base64: an AES key of 16, 24 or 32 bytes, and an IV of 12 bytes.
 
 ```dart
 final _storage = const FlutterSecureStorage(
