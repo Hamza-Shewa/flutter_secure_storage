@@ -50,7 +50,7 @@ class KeyCipherImplementationRSA18 implements KeyCipher {
     /** False only if the key is really gone; a Keystore that can't answer throws. */
     boolean exists() throws Exception {
         try {
-            return keyStore().getKey(keyAlias(), null) instanceof PrivateKey;
+            return KeystoreKeys.find(keyAlias()) instanceof PrivateKey;
         } catch (UnrecoverableKeyException e) {
             if (AUTH_INVALIDATED.equals(e.getMessage())) {
                 return false; // Only the biometric key can be invalidated.
@@ -64,7 +64,7 @@ class KeyCipherImplementationRSA18 implements KeyCipher {
         try {
             byte[] probe = new byte[16];
             new SecureRandom().nextBytes(probe);
-            Certificate certificate = keyStore().getCertificate(keyAlias());
+            Certificate certificate = KeystoreKeys.open().getCertificate(keyAlias());
             Cipher cipher = getRSACipher();
             cipher.init(Cipher.WRAP_MODE, certificate.getPublicKey(), getAlgorithmParameterSpec());
             byte[] wrapped = cipher.wrap(new SecretKeySpec(probe, "AES"));
@@ -77,7 +77,7 @@ class KeyCipherImplementationRSA18 implements KeyCipher {
     @Override
     public Key unwrap(byte[] wrappedKey, String algorithm) throws Exception {
         Cipher cipher = getRSACipher();
-        cipher.init(Cipher.UNWRAP_MODE, keyStore().getKey(keyAlias(), null), getAlgorithmParameterSpec());
+        cipher.init(Cipher.UNWRAP_MODE, KeystoreKeys.open().getKey(keyAlias(), null), getAlgorithmParameterSpec());
         return cipher.unwrap(wrappedKey, algorithm, Cipher.SECRET_KEY);
     }
 
@@ -94,13 +94,7 @@ class KeyCipherImplementationRSA18 implements KeyCipher {
     @Override
     public void deleteKey() throws Exception {
         if (exists()) {
-            keyStore().deleteEntry(keyAlias());
+            KeystoreKeys.open().deleteEntry(keyAlias());
         }
-    }
-
-    private static KeyStore keyStore() throws Exception {
-        KeyStore keyStore = KeyStore.getInstance(KEYSTORE_PROVIDER_ANDROID);
-        keyStore.load(null);
-        return keyStore;
     }
 }
