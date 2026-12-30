@@ -152,8 +152,10 @@ class FlutterSecureStorageWindows extends FlutterSecureStoragePlatform {
             }
           }
 
-          // Clear old entry.
-          await _backwardCompatible.delete(key: key, options: options);
+          if (result != null) {
+            // Clear old entry.
+            await _backwardCompatible.delete(key: key, options: options);
+          }
         }
 
         return result;
@@ -183,8 +185,10 @@ class FlutterSecureStorageWindows extends FlutterSecureStoragePlatform {
         // Write back now, so the value should be retrieved from JSON file next.
         await _storage.save(map, options);
 
-        // Clear old entries.
-        await _backwardCompatible.deleteAll(options: options);
+        // Clear old entries, but only those that were just saved.
+        for (final key in compatible.keys) {
+          await _backwardCompatible.delete(key: key, options: options);
+        }
 
         return map;
       });

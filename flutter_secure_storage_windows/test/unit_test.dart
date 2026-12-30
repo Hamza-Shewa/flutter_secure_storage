@@ -436,20 +436,18 @@ void main() {
         const oldValue = 'VALUE2';
 
         var readAllCalled = 0;
-        var deleteAllCalled = 0;
+        final migrated = <Object?>[];
         var onInit = true;
         final target = createTarget((call) async {
           switch (call.method) {
             case 'readAll':
               readAllCalled++;
-              return deleteAllCalled > 0 ? {} : {oldKey: oldValue};
-            case 'deleteAll':
-              deleteAllCalled++;
-              return null;
+              return migrated.isNotEmpty ? {} : {oldKey: oldValue};
             case 'delete':
-              if (onInit) {
-                return null;
+              if (!onInit) {
+                migrated.add((call.arguments as Map<Object?, Object?>)['key']);
               }
+              return null;
           }
           fail('Unexpected method call: ${call.method}');
         });
@@ -461,14 +459,14 @@ void main() {
         expect(result1[oldKey], oldValue);
         expect(result1[newKey], newValue);
         expect(readAllCalled, 1);
-        expect(deleteAllCalled, 1);
+        expect(migrated, [oldKey]);
 
         final result2 = await target.readAll(options: options);
         expect(result2.length, 2);
         expect(result2[oldKey], oldValue);
         expect(result2[newKey], newValue);
         expect(readAllCalled, 2);
-        expect(deleteAllCalled, 1);
+        expect(migrated, [oldKey]);
       }),
     );
 
@@ -481,20 +479,18 @@ void main() {
         const oldValue = 'VALUE2';
 
         var readAllCalled = 0;
-        var deleteAllCalled = 0;
+        final migrated = <Object?>[];
         var onInit = true;
         final target = createTarget((call) async {
           switch (call.method) {
             case 'readAll':
               readAllCalled++;
-              return deleteAllCalled > 0 ? {} : {oldKey: oldValue};
-            case 'deleteAll':
-              deleteAllCalled++;
-              return null;
+              return migrated.isNotEmpty ? {} : {oldKey: oldValue};
             case 'delete':
-              if (onInit) {
-                return null;
+              if (!onInit) {
+                migrated.add((call.arguments as Map<Object?, Object?>)['key']);
               }
+              return null;
           }
           fail('Unexpected method call: ${call.method}');
         });
@@ -506,14 +502,14 @@ void main() {
         expect(result1[oldKey], newValue);
         expect(result1[newKey], newValue);
         expect(readAllCalled, 1);
-        expect(deleteAllCalled, 1);
+        expect(migrated, [oldKey]);
 
         final result2 = await target.readAll(options: options);
         expect(result2.length, 1);
         expect(result1[oldKey], newValue);
         expect(result1[newKey], newValue);
         expect(readAllCalled, 2);
-        expect(deleteAllCalled, 1);
+        expect(migrated, [oldKey]);
       }),
     );
 
@@ -525,23 +521,19 @@ void main() {
 
         var readCalled = 0;
         var readAllCalled = 0;
-        var deleteAllCalled = 0;
         var deleteCalled = 0;
         final target = createTarget((call) async {
           switch (call.method) {
             case 'read':
               readCalled++;
-              return deleteAllCalled > 0
+              return deleteCalled > 0
                   ? null
                   : (call.arguments as Map<Object?, Object?>)['key'] == oldKey
                       ? oldValue
                       : null;
             case 'readAll':
               readAllCalled++;
-              return deleteAllCalled > 0 ? {} : {oldKey: oldValue};
-            case 'deleteAll':
-              deleteAllCalled++;
-              return null;
+              return deleteCalled > 0 ? {} : {oldKey: oldValue};
             case 'delete':
               deleteCalled++;
               return null;
@@ -556,24 +548,21 @@ void main() {
         expect(result1[oldKey], oldValue);
         expect(readCalled, 0);
         expect(readAllCalled, 1);
-        expect(deleteAllCalled, 1);
-        expect(deleteCalled, 0);
+        expect(deleteCalled, 1);
 
         final result2 = await target.readAll(options: options);
         expect(result2.length, 1);
         expect(result2[oldKey], oldValue);
         expect(readCalled, 0);
         expect(readAllCalled, 2);
-        expect(deleteAllCalled, 1);
-        expect(deleteCalled, 0);
+        expect(deleteCalled, 1);
 
         final result3 = await target.read(key: oldKey, options: options);
         expect(result3, oldValue);
         // auto-migrated
         expect(readCalled, 0);
         expect(readAllCalled, 2);
-        expect(deleteAllCalled, 1);
-        expect(deleteCalled, 1);
+        expect(deleteCalled, 2);
       }),
     );
 
@@ -584,20 +573,18 @@ void main() {
         const newValue = 'VALUE1';
 
         var readAllCalled = 0;
-        var deleteAllCalled = 0;
+        final migrated = <Object?>[];
         var onInit = true;
         final target = createTarget((call) async {
           switch (call.method) {
             case 'readAll':
               readAllCalled++;
               return <String, String>{};
-            case 'deleteAll':
-              deleteAllCalled++;
-              return null;
             case 'delete':
-              if (onInit) {
-                return null;
+              if (!onInit) {
+                migrated.add((call.arguments as Map<Object?, Object?>)['key']);
               }
+              return null;
           }
           fail('Unexpected method call: ${call.method}');
         });
@@ -608,13 +595,13 @@ void main() {
         expect(result1.length, 1);
         expect(result1[newKey], newValue);
         expect(readAllCalled, 1);
-        expect(deleteAllCalled, 0);
+        expect(migrated, isEmpty);
 
         final result2 = await target.readAll(options: options);
         expect(result2.length, 1);
         expect(result1[newKey], newValue);
         expect(readAllCalled, 2);
-        expect(deleteAllCalled, 0);
+        expect(migrated, isEmpty);
       }),
     );
 
@@ -631,22 +618,20 @@ void main() {
         const oldValue2 = 'VALUE4';
 
         var readAllCalled = 0;
-        var deleteAllCalled = 0;
+        final migrated = <Object?>[];
         var onInit = true;
         final target = createTarget((call) async {
           switch (call.method) {
             case 'readAll':
               readAllCalled++;
-              return deleteAllCalled > 0
+              return migrated.isNotEmpty
                   ? {}
                   : {oldKey1: oldValue1, oldKey2: oldValue2};
-            case 'deleteAll':
-              deleteAllCalled++;
-              return null;
             case 'delete':
-              if (onInit) {
-                return null;
+              if (!onInit) {
+                migrated.add((call.arguments as Map<Object?, Object?>)['key']);
               }
+              return null;
           }
           fail('Unexpected method call: ${call.method}');
         });
@@ -661,7 +646,7 @@ void main() {
         expect(result1[oldKey1], oldValue1);
         expect(result1[oldKey2], newValue1);
         expect(readAllCalled, 1);
-        expect(deleteAllCalled, 1);
+        expect(migrated, [oldKey1, oldKey2]);
 
         final result2 = await target.readAll(options: options);
         expect(result2.length, 3);
@@ -670,7 +655,7 @@ void main() {
         expect(result1[oldKey1], oldValue1);
         expect(result1[oldKey2], newValue1);
         expect(readAllCalled, 2);
-        expect(deleteAllCalled, 1);
+        expect(migrated, [oldKey1, oldKey2]);
       }),
     );
 
@@ -803,12 +788,33 @@ void main() {
         final result1 = await target.read(key: key, options: options);
         expect(result1, isNull);
         expect(readCalled, 1);
-        expect(deleteCalled, 1);
+        expect(deleteCalled, 0);
 
         final result2 = await target.read(key: key, options: options);
         expect(result2, isNull);
         expect(readCalled, 2);
-        expect(deleteCalled, 2);
+        expect(deleteCalled, 0);
+      }),
+    );
+
+    test(
+      'read - a legacy error is reported and deletes nothing',
+      () => withFfi(() async {
+        final calls = <String>[];
+        final target = createTarget((call) async {
+          calls.add(call.method);
+          throw PlatformException(code: 'legacy', message: call.method);
+        });
+        final options = createOptions();
+        await expectLater(
+          target.read(key: 'KEY', options: options),
+          throwsA(isA<PlatformException>()),
+        );
+        await expectLater(
+          target.readAll(options: options),
+          throwsA(isA<PlatformException>()),
+        );
+        expect(calls, ['read', 'readAll']);
       }),
     );
 
