@@ -39,7 +39,7 @@ class TestFlutterSecureStoragePlatform extends FlutterSecureStoragePlatform {
   @override
   Future<Map<String, String>> readAll({
     required Map<String, String> options,
-  }) async => data;
+  }) async => {...data};
 
   @override
   Future<void> write({
