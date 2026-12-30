@@ -846,7 +846,10 @@ class FlutterSecureStorage {
                 for var query in try searchQueries(account: nil, synchronizable: isSynchronizable(scope), params: scope) {
                     query[kSecMatchLimit] = kSecMatchLimitAll
                     query[kSecReturnAttributes] = true
-                    query[kSecReturnData] = true
+                    // The file keychain can't return the data of all items at once, so there they
+                    // are listed first and then read one by one.
+                    let readsOneByOne = usesFileKeychain(scope)
+                    query[kSecReturnData] = !readsOneByOne
 
                     let (status, result) = copyMatching(query, params: scope)
                     if status == errSecItemNotFound { continue }
@@ -857,15 +860,16 @@ class FlutterSecureStorage {
                         // that an earlier query already found, even if their value is left out.
                         guard let key = item[kSecAttrAccount] as? String,
                               !key.hasPrefix(FlutterSecureStorage.wrappedKeyPrefix),
-                              !seen.contains(key),
-                              let data = item[kSecValueData] as? Data else { continue }
-                        seen.insert(key)
-                        // Without the option, Secure Enclave items are left out like any other item
-                        // that is not text, so that they don't block reading the rest.
-                        if !usesSecureEnclave(scope), EnclaveEnvelope.matches(data) { continue }
-
-                        let stored = StoredItem(data: data, accessGroup: item[kSecAttrAccessGroup] as? String)
+                              !seen.contains(key) else { continue }
                         do {
+                            let listed = (item[kSecValueData] as? Data).map {
+                                StoredItem(data: $0, accessGroup: item[kSecAttrAccessGroup] as? String)
+                            }
+                            guard let stored = try readsOneByOne ? findItem(account: key, params: scope) : listed else { continue }
+                            seen.insert(key)
+                            // Without the option, Secure Enclave items are left out like any other
+                            // item that is not text, so that they don't block reading the rest.
+                            if !usesSecureEnclave(scope), EnclaveEnvelope.matches(stored.data) { continue }
                             results[key] = try value(of: stored, account: key, params: scope)
                         } catch let error as OSSecError {
                             if error.isValueLost { continue }
