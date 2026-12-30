@@ -15,6 +15,8 @@ This plugin only works on HTTPS or localhost environments. Ensure that proper HT
 
 You can use application-specific key wrapping to make keys more secure.
 
+`WebOptions.publicKey` is the name of the store. `WebOptions.dbName` is not used: stores that differ only in `dbName` share their data.
+
 ## Usage
 
 Refer to the main [flutter_secure_storage README](../README.md) for common usage instructions.
