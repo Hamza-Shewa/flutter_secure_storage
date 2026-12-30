@@ -320,7 +320,6 @@ class FlutterSecureStorage {
         return flags
     }
 
-
     private func createAccessControl(protection: CFString, flags: SecAccessControlCreateFlags) throws -> SecAccessControl {
         var error: Unmanaged<CFError>?
         guard let accessControl = SecAccessControlCreateWithFlags(nil, protection, flags, &error) else {
@@ -973,9 +972,9 @@ class FlutterSecureStorage {
                 keychain.delete(identityQuery(account: account, synchronizable: synchronizable, params: scope))
             }
         }
-        // Success if any state was deleted, or if there was nothing to delete.
-        if statuses.contains(errSecSuccess) { return }
-        if let status = statuses.first(where: { $0 != errSecItemNotFound }) {
+        // Every copy is tried. One that could not be deleted is an error, even if others were:
+        // it would still be found afterwards.
+        if let status = statuses.first(where: { $0 != errSecSuccess && $0 != errSecItemNotFound }) {
             throw OSSecError(status: status)
         }
     }
