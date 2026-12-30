@@ -1,5 +1,16 @@
 # Changelog
 
+## Unreleased
+
+### Behavior changes
+
+* Data that can't be decrypted or read returns an error and is kept. It used to count as an empty store, and the next write replaced it. Call `deleteAll()` to start over.
+
+### Bug fixes
+
+* The storage file is replaced in one step, so a crash or a full disk during a write no longer loses all values.
+* Data of older versions that could not be migrated stays where it is, instead of being deleted.
+
 ## 4.2.2
 Fixed `deleteAll` and `containsKey` not acquiring the mutex lock, which could cause data races under concurrent access.
 

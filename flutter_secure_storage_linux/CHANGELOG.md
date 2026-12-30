@@ -1,5 +1,17 @@
 # Changelog
 
+## Unreleased
+
+### Behavior changes
+
+* **linux:** data of an older version that can't be read, and a keyring that stays locked, return an error instead of `null` or an empty result.
+
+### Bug fixes
+
+* **linux:** deleted values no longer come back from the copy that an older version left behind
+* **linux:** an empty string is read back as an empty string instead of `null`
+* **linux:** the error about malformed data no longer contains the stored text
+
 ## [4.0.0-beta.1](https://github.com/juliansteenbakker/flutter_secure_storage/compare/flutter_secure_storage_linux-v3.0.3...flutter_secure_storage_linux-v4.0.0-beta.1) (2026-09-11)
 
 
