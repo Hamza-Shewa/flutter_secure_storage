@@ -527,6 +527,18 @@ void main() {
       expect(options.toMap()['enforceBiometrics'], 'true');
     });
 
+    test('enforceBiometrics is refused with an RSA key cipher', () {
+      expect(
+        () => AndroidOptions.defaultOptions.copyWith(enforceBiometrics: true),
+        throwsAssertionError,
+      );
+
+      final biometric = const AndroidOptions.biometric().copyWith(
+        enforceBiometrics: true,
+      );
+      expect(biometric.toMap()['enforceBiometrics'], 'true');
+    });
+
     test('copyWith should correctly override all values', () {
       const original = AndroidOptions.defaultOptions;
 
@@ -564,6 +576,7 @@ void main() {
       const original = AndroidOptions(
         resetOnError: false,
         enforceBiometrics: true,
+        keyCipherAlgorithm: KeyCipherAlgorithm.AES_GCM_NoPadding,
         storageNamespace: 'original',
       );
 
