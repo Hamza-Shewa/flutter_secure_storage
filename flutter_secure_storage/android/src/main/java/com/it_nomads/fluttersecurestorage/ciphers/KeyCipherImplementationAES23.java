@@ -165,6 +165,9 @@ class KeyCipherImplementationAES23 implements KeyCipher {
                 .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
                 .setKeySize(KEY_SIZE);
 
+        // Don't add setUnlockedDeviceRequired(true): with it Android hands the latest unlock's
+        // auth token to the key, and after a PIN unlock a Samsung A55 (Android 14) then refused
+        // this biometric-only key with UserNotAuthenticatedException, before any prompt.
         // Set authentication requirement based on device security
         if (deviceHasSecurity) {
             builder.setUserAuthenticationRequired(true);
@@ -185,8 +188,6 @@ class KeyCipherImplementationAES23 implements KeyCipher {
         }
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-            builder.setUnlockedDeviceRequired(true);
-
             // Only enable StrongBox if it's available
             if (isStrongBoxAvailable()) {
                 builder.setIsStrongBoxBacked(true);
@@ -209,8 +210,7 @@ class KeyCipherImplementationAES23 implements KeyCipher {
                         KeyProperties.PURPOSE_ENCRYPT | KeyProperties.PURPOSE_DECRYPT)
                         .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
                         .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
-                        .setKeySize(KEY_SIZE)
-                        .setUnlockedDeviceRequired(true);
+                        .setKeySize(KEY_SIZE);
 
                 // Only require user authentication if device has security configured
                 if (deviceHasSecurity) {
