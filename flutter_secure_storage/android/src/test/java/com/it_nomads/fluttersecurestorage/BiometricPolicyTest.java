@@ -142,10 +142,11 @@ public class BiometricPolicyTest {
 
         store.restart();
         assertEquals("secret", store.read(biometric(), "token"));
-        assertEquals(2, store.prompt.shown.size());
+        // One to unlock the old key and one to replace it.
+        assertEquals(3, store.prompt.shown.size());
         store.restart();
         assertEquals("secret", store.read(STRONG, "token"));
-        assertEquals(4, store.prompt.shown.size());
+        assertEquals(5, store.prompt.shown.size());
     }
 
     @Test
@@ -188,11 +189,10 @@ public class BiometricPolicyTest {
 
     @Test
     @Config(sdk = {30, 34, 35})
-    public void unlockedDeviceRequired_onlyFromAndroid15() {
+    public void unlockedDeviceRequired_neverSet() {
         store.open(biometric()).get();
 
-        assertEquals(android.os.Build.VERSION.SDK_INT >= 35,
-                FakeAndroidKeyStore.onlyAesSpec().isUnlockedDeviceRequired());
+        assertFalse(FakeAndroidKeyStore.onlyAesSpec().isUnlockedDeviceRequired());
     }
 
     @Test

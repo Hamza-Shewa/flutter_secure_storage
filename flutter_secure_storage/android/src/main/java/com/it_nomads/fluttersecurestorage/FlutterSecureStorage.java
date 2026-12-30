@@ -52,6 +52,8 @@ public class FlutterSecureStorage {
     private StorageCipher storageCipher;
     // What the store looked like when it was opened, or null while it isn't open.
     private List<Object> openedState;
+    // Whether this instance already asked for the extra prompt that replaces an old key.
+    private boolean triedToReplaceOldKey;
 
     FlutterSecureStorage(Context context, BiometricAuthenticator authenticator) {
         this.context = context.getApplicationContext();
@@ -334,10 +336,26 @@ public class FlutterSecureStorage {
                     new StorageCipherImplementationAES23(context, key, keyCipher, config);
             if (!isNew && actual != null && wanted != null && wanted.needsPrompt() && wanted != actual) {
                 changeKeyPolicy(key, cipher, wanted, callback);
+            } else if (!isNew && wanted != null && !key.hasRecordedPolicy() && !triedToReplaceOldKey) {
+                replaceOldKey(key, cipher, actual != null ? actual : wanted, callback);
             } else {
                 callback.onSuccess(cipher);
             }
         }));
+    }
+
+    /**
+     * Keys from versions up to 11.2.0 can refuse to work after a PIN unlock, so they are replaced
+     * once they do work. That takes a second prompt. Without it the store is used as it is.
+     */
+    private void replaceOldKey(KeyCipherImplementationAES23 key, StorageCipherImplementationAES23 cipher,
+                               AuthPolicy policy, SecurePreferencesCallback<StorageCipher> callback) {
+        triedToReplaceOldKey = true;
+        SecurePreferencesCallback<StorageCipher> optional = orElse(callback, e -> {
+            Log.w(TAG, "Could not replace the key of an older version, trying again another time", e);
+            callback.onSuccess(cipher);
+        });
+        run(optional, () -> changeKeyPolicy(key, cipher, policy, optional));
     }
 
     /** Moves the app key under a Keystore key that is unlocked as {@code wanted}. */
