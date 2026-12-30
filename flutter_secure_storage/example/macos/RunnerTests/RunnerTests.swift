@@ -119,7 +119,9 @@ class RunnerTests: XCTestCase {
 /// - access control in a search filters nothing;
 /// - an update with only an accessibility level removes the access control;
 /// - adding an existing item gives `errSecDuplicateItem`;
-/// - a query without access group matches every group, and an item added without one gets the default.
+/// - a query without access group matches every group, and an item added without one gets the default;
+/// - on macOS, a query without `kSecUseDataProtectionKeychain` covers the file keychain as well, which
+///   knows no groups or accessibility, and can't return the data of all matches at once.
 private final class FakeKeychain: KeychainClient {
     struct Item {
         var account: String
@@ -131,6 +133,7 @@ private final class FakeKeychain: KeychainClient {
         var label: String?
         var isInvisible: Bool?
         var data: Data
+        var isInFileKeychain = false
 
         init(_ account: String, _ data: Data, group: String = FakeKeychain.defaultGroup, synchronizable: Bool = false,
              accessible: CFString? = kSecAttrAccessibleWhenUnlocked, accessControl: SecAccessControl? = nil) {
@@ -188,14 +191,19 @@ private final class FakeKeychain: KeychainClient {
         }
 
         let found = items.filter { matches($0, query) }
-        guard let first = found.first else { return (errSecItemNotFound, nil) }
         let wantsData = query[kSecReturnData] as? Bool == true
+        if wantsData, wantsAll(query), targetsFileKeychain(query) {
+            // errSecReturnDataUnsupported, which hides behind any result of the other keychain.
+            let others = found.filter { !$0.isInFileKeychain }
+            return others.isEmpty ? (errSecParam, nil) : (errSecSuccess, others.map { attributes(of: $0) } as AnyObject)
+        }
+        guard let first = found.first else { return (errSecItemNotFound, nil) }
         if wantsData, found.contains(where: isUnavailable) { return (errSecInteractionNotAllowed, nil) }
         let wantsAttributes = query[kSecReturnAttributes] as? Bool == true
-        if let limit = query[kSecMatchLimit] as? String, limit == kSecMatchLimitAll as String {
-            return (errSecSuccess, found.map { attributes(of: $0) } as AnyObject)
+        if wantsAll(query) {
+            return (errSecSuccess, found.map { attributes(of: $0, withData: wantsData) } as AnyObject)
         }
-        if wantsAttributes { return (errSecSuccess, attributes(of: first) as AnyObject) }
+        if wantsAttributes { return (errSecSuccess, attributes(of: first, withData: wantsData) as AnyObject) }
         return (errSecSuccess, wantsData ? first.data as AnyObject : nil)
     }
 
@@ -211,10 +219,11 @@ private final class FakeKeychain: KeychainClient {
             synchronizable: attributes[kSecAttrSynchronizable] as? Bool ?? false
         )
         item.service = attributes[kSecAttrService] as? String ?? ""
+        item.isInFileKeychain = targetsFileKeychain(attributes)
         if attributes[kSecAttrAccessControl] != nil, item.synchronizable { return errSecParam }
         apply(attributes, to: &item)
         guard !items.contains(where: {
-            $0.account == item.account && $0.service == item.service
+            $0.account == item.account && $0.service == item.service && $0.isInFileKeychain == item.isInFileKeychain
                 && $0.group == item.group && $0.synchronizable == item.synchronizable
         }) else { return errSecDuplicateItem }
         if isUnavailable(item) { return errSecInteractionNotAllowed }
@@ -280,6 +289,15 @@ private final class FakeKeychain: KeychainClient {
 
     // MARK: Matching
 
+    private func wantsAll(_ query: [CFString: Any]) -> Bool {
+        return query[kSecMatchLimit] as? String == kSecMatchLimitAll as String
+    }
+
+    private func targetsFileKeychain(_ query: [CFString: Any]) -> Bool {
+        return query[kSecUseDataProtectionKeychain] as? Bool != true && query[kSecAttrAccessControl] == nil
+            && query[kSecAttrSynchronizable] as? Bool != true
+    }
+
     private func isUnavailable(_ item: Item) -> Bool {
         let afterFirstUnlock = [kSecAttrAccessibleAfterFirstUnlock as String, kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly as String]
         return isLocked && !afterFirstUnlock.contains(item.accessible ?? "")
@@ -298,10 +316,11 @@ private final class FakeKeychain: KeychainClient {
     private func matches(_ item: Item, _ query: [CFString: Any]) -> Bool {
         if let account = query[kSecAttrAccount] as? String, account != item.account { return false }
         if let service = query[kSecAttrService] as? String, service != item.service { return false }
-        if let group = query[kSecAttrAccessGroup] as? String, group != item.group { return false }
-        if (query[kSecAttrSynchronizable] as? Bool ?? false) != item.synchronizable { return false }
         if let label = query[kSecAttrLabel] as? String, label != item.label { return false }
         if let isInvisible = query[kSecAttrIsInvisible] as? Bool, isInvisible != item.isInvisible { return false }
+        if item.isInFileKeychain { return targetsFileKeychain(query) }
+        if let group = query[kSecAttrAccessGroup] as? String, group != item.group { return false }
+        if (query[kSecAttrSynchronizable] as? Bool ?? false) != item.synchronizable { return false }
         if let accessible = query[kSecAttrAccessible] as? String, accessible != item.accessible { return false }
         return true
     }
@@ -338,8 +357,11 @@ private final class FakeKeychain: KeychainClient {
         }
     }
 
-    private func attributes(of item: Item) -> [CFString: Any] {
-        return [kSecAttrAccount: item.account, kSecAttrAccessGroup: item.group, kSecValueData: item.data]
+    private func attributes(of item: Item, withData: Bool = true) -> [CFString: Any] {
+        var attributes: [CFString: Any] = [kSecAttrAccount: item.account]
+        if !item.isInFileKeychain { attributes[kSecAttrAccessGroup] = item.group }
+        if withData { attributes[kSecValueData] = item.data }
+        return attributes
     }
 }
 
@@ -744,6 +766,41 @@ class KeychainStorageTests: XCTestCase {
         assertReads(options, "value")
         XCTAssertFalse(queries.isEmpty)
         XCTAssertFalse(queries.contains { $0[kSecAttrAccessGroup] != nil || $0[kSecAttrSynchronizable] as? Bool == true })
+    }
+
+    func testReadAllFromTheFileKeychain() {
+        let options = params(nil, dataProtection: false)
+        XCTAssertEqual(storage.readAll(params: options).value as? [String: String], [:])
+
+        assertStored(params("a", dataProtection: false), "1")
+        assertStored(params("b", dataProtection: false), "2")
+        XCTAssertEqual(storage.readAll(params: options).value as? [String: String], ["a": "1", "b": "2"])
+
+        // `read` finds items in the other keychain too, if the app may use it.
+        keychain.items.append(.init("c", Data("3".utf8)))
+        assertReads(params("c", dataProtection: false), "3")
+        XCTAssertEqual(storage.readAll(params: options).value as? [String: String], ["a": "1", "b": "2", "c": "3"])
+    }
+
+    func testReadAllUsesNoQueryPerItemElsewhere() {
+        // Each query for an item with access control can show its own prompt.
+        assertStored(params("a", flags: "[userPresence]"), "1")
+        var accounts: [String] = []
+        keychain.failCopy = { ($0[kSecAttrAccount] as? String).map { accounts.append($0) }; return nil }
+
+        XCTAssertEqual(storage.readAll(params: params(nil)).value as? [String: String], ["a": "1"])
+        XCTAssertEqual(accounts, [])
+    }
+
+    func testReadAllFromTheFileKeychainNamesTheItemThatFails() {
+        assertStored(params("a", dataProtection: false), "1")
+        assertStored(params("b", dataProtection: false), "2")
+        keychain.failCopy = { $0[kSecAttrAccount] as? String == "b" ? errSecAuthFailed : nil }
+
+        let response = storage.readAll(params: params(nil, dataProtection: false))
+
+        XCTAssertEqual(response.status, errSecAuthFailed)
+        XCTAssertTrue(response.message?.contains("'b'") ?? false, response.message ?? "no message")
     }
 
     func testMissingKeyWithoutKeychainEntitlementIsNotAnError() throws {
