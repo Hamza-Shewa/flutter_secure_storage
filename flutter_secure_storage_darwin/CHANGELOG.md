@@ -17,7 +17,7 @@
 
 ### Bug Fixes
 
-* **darwin:** never delete the existing item when a write fails
+* **darwin:** never delete the existing item when a write fails. An item stored as `unlocked` can still be overwritten with `first_unlock` while the device is locked
 * **darwin:** apply newly requested or changed `accessControlFlags` to existing items when they are written
 * **darwin:** keep the iCloud copy of an item when writing with `synchronizable: false`
 * **darwin:** keep the Secure Enclave key of other access groups on `deleteAll`, and never create a new key while reading

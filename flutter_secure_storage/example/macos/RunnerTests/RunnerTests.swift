@@ -157,6 +157,8 @@ private final class FakeKeychain: KeychainClient {
     var keys: [Key] = []
     var isSecureEnclaveAvailable = true
     var isSimulator = false
+    /// While locked, items that need an unlocked device can only be deleted.
+    var isLocked = false
     /// Nil as on iOS. Tests for macOS set it.
     var legacyAccessGroup: String?
     var createKeyError: OSSecError?
@@ -188,6 +190,7 @@ private final class FakeKeychain: KeychainClient {
         let found = items.filter { matches($0, query) }
         guard let first = found.first else { return (errSecItemNotFound, nil) }
         let wantsData = query[kSecReturnData] as? Bool == true
+        if wantsData, found.contains(where: isUnavailable) { return (errSecInteractionNotAllowed, nil) }
         let wantsAttributes = query[kSecReturnAttributes] as? Bool == true
         if let limit = query[kSecMatchLimit] as? String, limit == kSecMatchLimitAll as String {
             return (errSecSuccess, found.map { attributes(of: $0) } as AnyObject)
@@ -214,6 +217,7 @@ private final class FakeKeychain: KeychainClient {
             $0.account == item.account && $0.service == item.service
                 && $0.group == item.group && $0.synchronizable == item.synchronizable
         }) else { return errSecDuplicateItem }
+        if isUnavailable(item) { return errSecInteractionNotAllowed }
         items.append(item)
         return errSecSuccess
     }
@@ -225,6 +229,7 @@ private final class FakeKeychain: KeychainClient {
         let indices = items.indices.filter { matches(items[$0], query) }
         if indices.isEmpty { return errSecItemNotFound }
         if let status = failUpdate(query) { return status }
+        if indices.contains(where: { isUnavailable(items[$0]) }) { return errSecInteractionNotAllowed }
         for index in indices { apply(attributes, to: &items[index]) }
         return errSecSuccess
     }
@@ -274,6 +279,11 @@ private final class FakeKeychain: KeychainClient {
     }
 
     // MARK: Matching
+
+    private func isUnavailable(_ item: Item) -> Bool {
+        let afterFirstUnlock = [kSecAttrAccessibleAfterFirstUnlock as String, kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly as String]
+        return isLocked && !afterFirstUnlock.contains(item.accessible ?? "")
+    }
 
     private func isKeyQuery(_ query: [CFString: Any]) -> Bool {
         return query[kSecClass] as? String == kSecClassKey as String
@@ -461,13 +471,51 @@ class KeychainStorageTests: XCTestCase {
 
     func testFailedUpdateKeepsTheOldItem() {
         keychain.items = [.init("key", Data("old".utf8))]
-        keychain.failUpdate = { _ in errSecInteractionNotAllowed }
+        keychain.failUpdate = { _ in errSecNotAvailable }
 
         let response = storage.write(params: params(), value: "new")
 
-        XCTAssertEqual(response.status, errSecInteractionNotAllowed)
+        XCTAssertEqual(response.status, errSecNotAvailable)
         XCTAssertEqual(keychain.text("key"), "old")
         XCTAssertEqual(keychain.items.count, 1)
+    }
+
+    func testLockedItemIsReplacedWhenTheNewLevelIsAvailable() {
+        // For example a token refreshed in the background, after the app switched to first_unlock.
+        for leftover in [false, true] {
+            keychain.items = [.init("key", Data("old".utf8))]
+            // Left by a process that was killed during such a write.
+            if leftover { keychain.items.append(.init("fss.wrapped.fss.probe", Data(), accessible: kSecAttrAccessibleAfterFirstUnlock)) }
+            keychain.isLocked = true
+
+            assertStored(params(accessibility: "first_unlock"), "new")
+
+            XCTAssertEqual(keychain.items.map { $0.account }, ["key"])
+            XCTAssertEqual(keychain.item("key")?.accessible, kSecAttrAccessibleAfterFirstUnlock as String)
+            assertReads(params(accessibility: "first_unlock"), "new")
+            keychain.isLocked = false
+        }
+    }
+
+    func testLockedItemIsKeptWhenItCannotBeReplaced() {
+        func assertKept(_ params: KeychainQueryParameters, line: UInt = #line) {
+            keychain.items = [.init("key", Data("old".utf8), synchronizable: params.isSynchronizable == true)]
+            keychain.isLocked = true
+            XCTAssertEqual(storage.write(params: params, value: "new").status, errSecInteractionNotAllowed, line: line)
+            XCTAssertEqual(keychain.items.map { $0.data }, [Data("old".utf8)], line: line)
+        }
+
+        // The new value would need an unlocked device as well.
+        assertKept(params())
+        // Access control is not applied without the user.
+        assertKept(params(flags: "[userPresence]", accessibility: "first_unlock"))
+        // The new item would be refused for another reason.
+        keychain.failAdd = { $0[kSecAttrSynchronizable] as? Bool == true ? errSecParam : nil }
+        assertKept(params(accessibility: "first_unlock_this_device", synchronizable: true))
+        keychain.failAdd = { _ in nil }
+        // The old item can't be removed.
+        keychain.failDelete = { $0[kSecAttrAccount] as? String == "key" ? errSecInteractionNotAllowed : nil }
+        assertKept(params(accessibility: "first_unlock"))
     }
 
     func testFailedAddIsReported() {

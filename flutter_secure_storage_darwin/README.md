@@ -73,6 +73,7 @@ Items from older versions are still found: when `groupId` is set, the default gr
 - `readAll` fails when something cannot be read right now, for example because the device is locked or the prompt was cancelled. It only leaves out Secure Enclave values that are proven to be lost, because their key is gone or their data is damaged. Otherwise one of them would block all other values for ever.
 - Overwriting an item that is protected by access control can show the biometric or passcode prompt, because the item is updated in place.
 - A failed write never deletes the existing item.
+- While the device is locked, an item stored as `unlocked` can be overwritten with `first_unlock` or `first_unlock_this_device`, unless the write uses access control. The Keychain can't update such an item in place, so it is deleted and added again after a check that adding works. Only if the app is killed between those two steps, the item is lost.
 - A value stored with `biometryCurrentSet` is lost when the enrolled biometrics change. By Apple's published source, the item then reads as missing and the next write replaces it. This has not been tested on a device: if writing such a key keeps failing, call `delete` for it first.
 - Calls run one at a time. While one call waits for a biometric or passcode prompt, later calls wait as well.
 
