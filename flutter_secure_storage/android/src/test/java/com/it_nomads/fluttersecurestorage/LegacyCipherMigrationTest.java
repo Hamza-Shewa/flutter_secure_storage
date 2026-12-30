@@ -152,6 +152,22 @@ public class LegacyCipherMigrationTest {
     }
 
     @Test
+    public void keyThatIsHiddenForAMoment_isNotLost() throws Exception {
+        Version9.defaults(store).write("token", "sécret");
+
+        FakeAndroidKeyStore.hideKeys(2);
+        assertMigrated(options());
+    }
+
+    @Test
+    public void keyThatIsHiddenForAMoment_isNotReplacedByTheBiometricKey() throws Exception {
+        Version9.defaults(store).write("token", "sécret");
+
+        FakeAndroidKeyStore.hideKeys(2);
+        assertMigrated(biometric());
+    }
+
+    @Test
     public void failureWhileMovingTheOldKey_deletesNothing() throws Exception {
         Version9.defaults(store).write("token", "sécret");
         String wrapped = store.keys().getString(Version9.CBC_KEY, null);
