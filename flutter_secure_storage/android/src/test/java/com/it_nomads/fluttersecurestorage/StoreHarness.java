@@ -116,6 +116,15 @@ final class StoreHarness {
         outcome.get();
     }
 
+    void delete(Map<String, Object> options, String key) {
+        open(options).get();
+        try {
+            storage.delete(storage.addPrefixToKey(key));
+        } catch (Exception e) {
+            throw new AssertionError(e);
+        }
+    }
+
     String read(Map<String, Object> options, String key) {
         open(options).get();
         Outcome<String> outcome = new Outcome<>();
