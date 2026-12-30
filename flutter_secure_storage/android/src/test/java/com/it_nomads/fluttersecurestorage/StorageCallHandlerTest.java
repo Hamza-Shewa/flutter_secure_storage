@@ -261,4 +261,19 @@ public class StorageCallHandlerTest {
         assertTrue(failed.error, failed.error.contains("path separator"));
         assertEquals("1", after.get());
     }
+
+    @Test
+    public void delete_doesNotOvertakeAWriteThatIsWaiting() {
+        Map<String, Object> other = biometric("storageNamespace", "other");
+        store.prompt.holdNext();
+        call("write", biometric(), "k", "1");
+        Answer write = call("write", other, "token", "secret");
+        Answer delete = call("delete", other, "token", null);
+        assertEquals(0, write.replies + delete.replies);
+        store.prompt.finishHeld();
+
+        write.get();
+        delete.get();
+        assertNull(call("read", other, "token", null).get());
+    }
 }
