@@ -160,6 +160,8 @@ private final class FakeKeychain: KeychainClient {
     var keys: [Key] = []
     var isSecureEnclaveAvailable = true
     var isSimulator = false
+    /// Nil as on iOS before 18.
+    var watchFlag: SecAccessControlCreateFlags? = .watch
     /// While locked, items that need an unlocked device can only be deleted.
     var isLocked = false
     /// Nil as on iOS. Tests for macOS set it.
@@ -460,6 +462,25 @@ class KeychainStorageTests: XCTestCase {
         assertStored(params(flags: "[biometryAny, or, watch]"), "secret")
 
         assertProtected(keychain.item("key"), by: [.biometryAny, .or, .watch])
+    }
+
+    func testUnavailableWatchIsIgnoredOnlyAsAnAlternative() {
+        keychain.watchFlag = nil
+
+        // Without the watch, the other constraint is required, which is stricter.
+        assertStored(params(flags: "[biometryAny, or, watch]"), "secret")
+        assertProtected(keychain.item("key"), by: .biometryAny)
+
+        keychain.items = []
+        for flags in [
+            "[watch]", "[biometryAny, watch]", "[biometryAny, and, watch]", "[or, watch]",
+            "[applicationPassword, or, watch]", "[privateKeyUsage, or, watch]", "[biometryAny, or, and, watch]"
+        ] {
+            let response = storage.write(params: params(flags: flags), value: "secret")
+            XCTAssertEqual(response.status, errSecUnimplemented, flags)
+            XCTAssertTrue(response.message?.contains("'watch'") ?? false, flags)
+        }
+        XCTAssertTrue(keychain.items.isEmpty)
     }
 
     func testFlagsWithSynchronizableFailAndStoreNothing() {

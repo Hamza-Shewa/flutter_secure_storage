@@ -66,7 +66,7 @@ Items from older versions are still found: when `groupId` is set, the default gr
 
 - A write either applies the requested `accessControlFlags` or fails and leaves the existing value as it was. It never stores a value with less protection than requested.
 - `accessControlFlags` cannot be combined with `synchronizable: true`, or on macOS with `usesDataProtectionKeychain: false`. Writes with such options fail.
-- `AccessControlFlag.watch` needs iOS 18 or macOS 10.15. On iOS the app must also be built with Xcode 16 or newer.
+- `AccessControlFlag.watch` needs iOS 18 or macOS 10.15. On iOS the app must also be built with Xcode 16 or newer. Without them, `watch` is ignored when it is only an alternative, as in `[biometryAny, or, watch]`: the item then needs biometry, which is stricter. In every other combination the write fails. The next write after an update to iOS 18 adds the watch.
 - When you add or change flags, existing items get them the next time they are written.
 - `useSecureEnclave` always uses access control (`userPresence` by default) and ignores `synchronizable`. On macOS it also needs `usesDataProtectionKeychain: true`. Without a Secure Enclave, as on some simulators and older Macs, the value is stored in the Keychain with the same access control.
 - Secure Enclave keys never leave the device. A value that was restored on another device cannot be decrypted: `read` gives an error for it, and `containsKey` still returns `true`. Write or delete the key to solve it.
