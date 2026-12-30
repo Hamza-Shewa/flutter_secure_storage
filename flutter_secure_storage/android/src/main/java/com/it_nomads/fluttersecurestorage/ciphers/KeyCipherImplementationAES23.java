@@ -42,9 +42,6 @@ public class KeyCipherImplementationAES23 implements KeyCipher {
     private static final String SECOND_SLOT = "#2";
     private static final int KEY_SIZE = 256;
 
-    // Build.VERSION_CODES.VANILLA_ICE_CREAM
-    private static final int ANDROID_15 = 35;
-
     private final String baseAlias;
     private final Context context;
     private final FlutterSecureStorageConfig config;
@@ -77,6 +74,11 @@ public class KeyCipherImplementationAES23 implements KeyCipher {
     @Override
     public Cipher getCipher(Context context) throws Exception {
         return hasAppKey() ? unlockCipher() : createCipher(AuthPolicy.current(context, config));
+    }
+
+    /** False for keys made by versions up to 11.2.0, which need replacing: see {@link #keySpec}. */
+    public boolean hasRecordedPolicy() {
+        return prefs().contains(KEY_POLICY_PREF);
     }
 
     /** How the active key is unlocked, or null if that can't be determined. */
@@ -136,7 +138,7 @@ public class KeyCipherImplementationAES23 implements KeyCipher {
     public Cipher createCipher(AuthPolicy policy) throws Exception {
         String alias = activeAlias();
         Key existing = loadKey(alias);
-        if (existing instanceof SecretKey && policy() == policy) {
+        if (existing instanceof SecretKey && hasRecordedPolicy() && policy() == policy) {
             try {
                 return encryptCipher(existing);
             } catch (KeyPermanentlyInvalidatedException e) {
@@ -286,11 +288,9 @@ public class KeyCipherImplementationAES23 implements KeyCipher {
                 configureLegacyAuth(builder);
             }
             builder.setInvalidatedByBiometricEnrollment(true);
-            // Android 12 to 14 have bugs that lock such keys out, for example after unlocking
-            // with a weak biometric. Google advises against it before Android 15.
-            if (Build.VERSION.SDK_INT >= ANDROID_15) {
-                builder.setUnlockedDeviceRequired(true);
-            }
+            // Never add setUnlockedDeviceRequired(true). Android 12 to 14 then pass the token of the
+            // latest device unlock to the key, and after a PIN unlock a Samsung A55 (Android 14)
+            // refused a biometric-only key before any prompt.
         }
         if (strongBox && Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
             builder.setIsStrongBoxBacked(true);

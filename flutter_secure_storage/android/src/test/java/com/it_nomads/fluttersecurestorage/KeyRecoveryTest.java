@@ -87,6 +87,87 @@ public class KeyRecoveryTest {
         return new InvalidKeyException("Failed to unwrap key", cause);
     }
 
+    // ---- The unlocked-device rule ----
+
+    private static void assertBiometricForEveryUseOnly(KeyGenParameterSpec spec) {
+        assertFalse("a PIN unlock must not block the key", spec.isUnlockedDeviceRequired());
+        assertTrue(spec.isUserAuthenticationRequired());
+        assertEquals(KeyProperties.AUTH_BIOMETRIC_STRONG, spec.getUserAuthenticationType());
+        assertTrue(spec.isInvalidatedByBiometricEnrollment());
+    }
+
+    @Test
+    @Config(sdk = {30, 34, 35})
+    public void newKey_afterStrongBoxFailed_hasTheSameRules() {
+        Shadows.shadowOf(store.context.getPackageManager())
+                .setSystemFeature(PackageManager.FEATURE_STRONGBOX_KEYSTORE, true);
+        store.open(STRONG).get();
+        assertTrue(FakeAndroidKeyStore.onlyAesSpec().isStrongBoxBacked());
+        assertBiometricForEveryUseOnly(FakeAndroidKeyStore.onlyAesSpec());
+
+        FakeAndroidKeyStore.failStrongBox();
+        FakeAndroidKeyStore.loseAllKeys();
+        store.restart();
+        store.open(STRONG).get();
+        assertFalse(FakeAndroidKeyStore.onlyAesSpec().isStrongBoxBacked());
+        assertBiometricForEveryUseOnly(FakeAndroidKeyStore.onlyAesSpec());
+    }
+
+    @Test
+    @Config(sdk = {28, 30, 34})
+    public void oldKeyWithTheRule_isReplacedAfterItsNextUnlock() {
+        store.write(biometric(), "token", "secret");
+        makeKeyLikeAnOlderVersion();
+        FakeAndroidKeyStore.setUnlockedWithPin(true);
+        store.restart();
+        assertTrue(store.open(biometric()).failure() instanceof UserNotAuthenticatedException);
+
+        FakeAndroidKeyStore.setUnlockedWithPin(false);
+        store.restart();
+        int prompts = store.prompt.shown.size();
+        assertEquals("secret", store.read(biometric(), "token"));
+        assertEquals("one extra prompt", prompts + 2, store.prompt.shown.size());
+        assertFalse(FakeAndroidKeyStore.onlyAesSpec().isUnlockedDeviceRequired());
+
+        FakeAndroidKeyStore.setUnlockedWithPin(true);
+        store.restart();
+        assertEquals("secret", store.read(biometric(), "token"));
+        assertEquals("only once", prompts + 3, store.prompt.shown.size());
+    }
+
+    @Test
+    public void replacingAnOldKey_isPutOffWhenItsPromptFails() {
+        Map<String, Object> options = biometric("requireBiometricsPerOperation", "true");
+        store.write(options, "token", "secret");
+        makeKeyLikeAnOlderVersion();
+
+        store.restart();
+        store.prompt.succeedNext().failNextWith(FakePrompt.USER_CANCELED);
+        int prompts = store.prompt.shown.size();
+        assertEquals("secret", store.read(options, "token"));
+        assertEquals(prompts + 2, store.prompt.shown.size());
+        assertEquals("secret", store.read(options, "token"));
+        assertEquals("not asked again right away", prompts + 3, store.prompt.shown.size());
+
+        store.restart();
+        assertEquals("secret", store.read(options, "token"));
+        assertFalse(FakeAndroidKeyStore.onlyAesSpec().isUnlockedDeviceRequired());
+        store.restart();
+        assertEquals("secret", store.read(options, "token"));
+    }
+
+    @Test
+    public void unusedOldKey_isNotReused() {
+        store.open(biometric()).get();
+        FakeAndroidKeyStore.requireUnlockedDeviceForExistingKeys();
+        store.keys().edit().clear().commit();
+
+        store.restart();
+        store.open(biometric()).get();
+
+        assertFalse(FakeAndroidKeyStore.onlyAesSpec().isUnlockedDeviceRequired());
+    }
+
     // ---- Keys that only seem to be missing ----
 
     @Test
