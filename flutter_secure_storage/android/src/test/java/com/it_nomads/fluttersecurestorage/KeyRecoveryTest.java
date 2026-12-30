@@ -87,6 +87,119 @@ public class KeyRecoveryTest {
         return new InvalidKeyException("Failed to unwrap key", cause);
     }
 
+    // ---- Keys that only seem to be missing ----
+
+    @Test
+    public void missingCertificate_doesNotReplaceTheRsaKey() {
+        store.write(KEEP, "token", "secret");
+
+        store.restart();
+        FakeAndroidKeyStore.hideCertificates(100);
+        assertEquals("secret", store.read(KEEP, "token"));
+
+        FakeAndroidKeyStore.hideCertificates(0);
+        store.restart();
+        assertEquals("secret", store.read(KEEP, "token"));
+    }
+
+    @Test
+    public void certificateMissingForAMoment_doesNotFailTheFirstWrite() {
+        FakeAndroidKeyStore.hideCertificates(2);
+        store.write(KEEP, "token", "secret");
+
+        store.restart();
+        assertEquals("secret", store.read(KEEP, "token"));
+    }
+
+    @Test
+    @Config(sdk = {28, 30, 34})
+    public void keyMissingForAMoment_isNotReplacedOrReportedLost() {
+        store.write(options(), "token", "secret");
+        store.restart();
+        store.write(biometric("storageNamespace", "bio"), "token", "secret");
+
+        store.restart();
+        FakeAndroidKeyStore.hideKeys(2);
+        assertEquals("secret", store.read(options(), "token"));
+
+        store.restart();
+        FakeAndroidKeyStore.hideKeys(2);
+        assertEquals("secret", store.read(biometric("storageNamespace", "bio"), "token"));
+    }
+
+    @Test
+    @Config(sdk = {28, 34})
+    public void backupRestoredOnANewPhone_isStillRecognisedAsLost() {
+        for (Map<String, Object> options : new Map[] {options(), biometric("storageNamespace", "bio")}) {
+            store.restart();
+            store.write(options, "token", "secret");
+
+            store.restart();
+            FakeAndroidKeyStore.loseAllKeys();
+            assertNull(store.read(options, "token"));
+            assertEquals("legacyDataDiscarded", store.upgradeStatus(options).get("state"));
+            store.write(options, "token", "new");
+            assertEquals("new", store.read(options, "token"));
+        }
+    }
+
+    // ---- Failed and wrong unwraps ----
+
+    @Test
+    public void outageThatEndsBeforeTheProbe_keepsTheData() {
+        store.write(options(), "token", "secret");
+
+        store.restart();
+        FakeAndroidKeyStore.failRsaUnwrapWith(failedUnwrap(new IllegalBlockSizeException()), 2);
+
+        assertEquals("secret", store.read(options(), "token"));
+    }
+
+    @Test
+    public void failureThatProvesNothing_keepsTheData() {
+        store.write(options(), "token", "secret");
+        InvalidKeyException[] failures = {
+                new InvalidKeyException("Keystore operation failed"),
+                failedUnwrap(new IllegalBlockSizeException().initCause(keystoreFailure(-49, "Secure hardware communication failed")))};
+
+        for (InvalidKeyException failure : failures) {
+            store.restart();
+            // Only this data key fails, so the probe says that the Keystore works.
+            FakeAndroidKeyStore.answerRsaUnwrapOf(wrappedRsaKey(), failure);
+            store.open(options()).failure();
+        }
+
+        FakeAndroidKeyStore.answerRsaUnwrapOf(null, null);
+        store.restart();
+        assertEquals("secret", store.read(options(), "token"));
+    }
+
+    @Test
+    public void badPaddingWhileTheKeystoreIsBroken_keepsTheData() {
+        store.write(options(), "token", "secret");
+
+        store.restart();
+        FakeAndroidKeyStore.failRsaUnwrapWith(failedUnwrap(new BadPaddingException()), 100);
+        store.open(options()).failure();
+
+        FakeAndroidKeyStore.failRsaUnwrapWith(null, 0);
+        store.restart();
+        assertEquals("secret", store.read(options(), "token"));
+    }
+
+    @Test
+    public void unwrapThatReturnsGarbage_isAFailedUnwrap() {
+        store.write(options(), "token", "secret");
+
+        store.restart();
+        FakeAndroidKeyStore.answerRsaUnwrapOf(wrappedRsaKey(), new byte[5]);
+        assertNull(store.read(options(), "token"));
+        store.write(options(), "token", "new");
+
+        store.restart();
+        assertEquals("new", store.read(options(), "token"));
+    }
+
     // ---- What a failure proves ----
 
     private static Exception keystoreFailure(int code, String message) {
@@ -120,5 +233,43 @@ public class KeyRecoveryTest {
                     ClassParameter.from(long.class, 10L)));
         }
         assertVerdict(TEMPORARY, hidden("android.security.keystore.KeyStoreConnectException"));
+    }
+
+    // ---- Switching between sharedPreferencesName and storageNamespace ----
+
+    @Test
+    public void namespaceSwitchDuringAnOutage_failsAndRecoversLater() {
+        store.write(options("sharedPreferencesName", "App"), "token", "secret");
+
+        store.restart();
+        FakeAndroidKeyStore.failRsaUnwrapWith(new InvalidKeyException("Keystore operation failed"), 100);
+        store.open(options("storageNamespace", "App")).failure();
+
+        store.restart();
+        FakeAndroidKeyStore.failRsaUnwrapWith(new InvalidKeyException("Keystore operation failed"), 1);
+        assertEquals("secret", store.read(options("storageNamespace", "App"), "token"));
+    }
+
+    @Test
+    public void namespaceSwitchWithDamagedEntries_stillFindsTheKey() {
+        store.write(options("sharedPreferencesName", "App"), "token", "secret");
+        SharedPreferences data = store.context.getSharedPreferences("App", Context.MODE_PRIVATE);
+        for (int i = 0; i < 20; i++) {
+            data.edit().putString(PREFIX + "_damaged" + i, "bm90IGNpcGhlcnRleHQgYXQgYWxsIGF0IGFsbA==").commit();
+        }
+
+        store.restart();
+        assertEquals("secret", store.read(options("storageNamespace", "App"), "token"));
+    }
+
+    @Test
+    public void namespaceSwitchWithALostKey_startsOver() {
+        store.write(options("sharedPreferencesName", "App"), "token", "secret");
+
+        store.restart();
+        FakeAndroidKeyStore.loseAllKeys();
+        assertNull(store.read(options("storageNamespace", "App"), "token"));
+        store.write(options("storageNamespace", "App"), "token", "new");
+        assertEquals("new", store.read(options("storageNamespace", "App"), "token"));
     }
 }
