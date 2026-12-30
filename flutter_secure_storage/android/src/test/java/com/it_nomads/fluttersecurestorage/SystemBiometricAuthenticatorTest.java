@@ -1,19 +1,23 @@
 package com.it_nomads.fluttersecurestorage;
 
 import static com.it_nomads.fluttersecurestorage.StoreHarness.biometric;
+import static com.it_nomads.fluttersecurestorage.StoreHarness.options;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertSame;
 import static org.junit.Assert.assertTrue;
 
+import android.app.ActivityManager;
 import android.content.DialogInterface;
 import android.hardware.biometrics.BiometricManager;
 import android.hardware.biometrics.BiometricPrompt;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.CancellationSignal;
+import android.os.Process;
 
 import com.it_nomads.fluttersecurestorage.ciphers.AuthPolicy;
 
@@ -22,6 +26,7 @@ import org.junit.Before;
 import org.junit.Test;
 import org.junit.runner.RunWith;
 import org.robolectric.RobolectricTestRunner;
+import org.robolectric.Shadows;
 import org.robolectric.annotation.Config;
 import org.robolectric.annotation.Implementation;
 import org.robolectric.annotation.Implements;
@@ -101,6 +106,13 @@ public class SystemBiometricAuthenticatorTest {
         for (Runnable task = worker.poll(); task != null; task = worker.poll()) {
             task.run();
         }
+    }
+
+    private void setImportance(int importance) {
+        ActivityManager.RunningAppProcessInfo process = new ActivityManager.RunningAppProcessInfo();
+        process.pid = Process.myPid();
+        process.importance = importance;
+        Shadows.shadowOf(store.context.getSystemService(ActivityManager.class)).setProcesses(List.of(process));
     }
 
     private StoreHarness.Outcome<Cipher> authenticate(AuthPolicy policy, String... options) throws Exception {
@@ -188,5 +200,33 @@ public class SystemBiometricAuthenticatorTest {
         authenticator.cancel();
         assertFalse(onlyPrompt().cancellation.isCanceled());
         assertSame(cipher, outcome.get());
+    }
+
+    @Test
+    @Config(sdk = {28, 29, 30})
+    public void background_failsInsteadOfWaitingForever() throws Exception {
+        store.write(options(), "token", "secret");
+        store.storage = new FlutterSecureStorage(store.context, authenticator);
+        setImportance(ActivityManager.RunningAppProcessInfo.IMPORTANCE_CACHED);
+
+        Exception error = store.open(biometric()).failure();
+        assertTrue(error.getMessage(), error.getMessage().startsWith("Biometric authentication error [5]: "));
+        assertEquals(0, ShadowPrompt.shown.size());
+        assertEquals("secret", store.read(options(), "token"));
+
+        for (int importance : new int[] {ActivityManager.RunningAppProcessInfo.IMPORTANCE_FOREGROUND,
+                ActivityManager.RunningAppProcessInfo.IMPORTANCE_FOREGROUND_SERVICE}) {
+            setImportance(importance);
+            authenticate(AuthPolicy.BIOMETRIC);
+        }
+        assertEquals(2, ShadowPrompt.shown.size());
+    }
+
+    @Test
+    @Config(sdk = 34)
+    public void background_isLeftToTheSystemWhereItAnswers() throws Exception {
+        setImportance(ActivityManager.RunningAppProcessInfo.IMPORTANCE_CACHED);
+        authenticate(AuthPolicy.BIOMETRIC);
+        assertNotNull(onlyPrompt());
     }
 }
