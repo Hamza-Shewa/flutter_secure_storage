@@ -167,8 +167,8 @@ public final class UpgradeInspector {
                     new StorageCipherFactory(savedAlgorithms, config.getPrefOptionKeyCipherAlgorithm(),
                             config.getPrefOptionStorageCipherAlgorithm(), config));
             return !migration.hasForeignEntries() && migration.needsNewKey();
-        } catch (IllegalArgumentException e) {
-            return false; // Unknown markers: opening the store fails before it deletes anything.
+        } catch (Exception e) {
+            return false; // Unknown markers or a failing key: opening the store fails and deletes nothing.
         }
     }
 

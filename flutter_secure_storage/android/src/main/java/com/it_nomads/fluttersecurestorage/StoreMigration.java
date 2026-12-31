@@ -129,6 +129,19 @@ final class StoreMigration {
                 && !key.equals(LegacyEncryptedPrefsMigration.VALUE_KEYSET_ALIAS);
     }
 
+    /**
+     * Whether a file without saved options looks like a store of version 9 or 10.0, with any key
+     * prefix. Other plugins have files too, but the values of this one end in a line break.
+     */
+    static boolean looksLikeOldStore(SharedPreferences data) {
+        for (Map.Entry<String, ?> entry : data.getAll().entrySet()) {
+            if (isEntry(entry) && ((String) entry.getValue()).endsWith("\n")) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     private boolean isOwn(String key) {
         return key.startsWith(config.getSharedPreferencesKeyPrefix() + "_");
     }
@@ -152,7 +165,7 @@ final class StoreMigration {
     }
 
     /** Whether the data has to be converted for the configured algorithm. */
-    boolean needsNewKey() {
+    boolean needsNewKey() throws Exception {
         return factory.requiresReEncryption() && !(factory.savedByVersion9() && usesCurrentKey());
     }
 
@@ -160,11 +173,12 @@ final class StoreMigration {
      * Whether the data already uses the configured key, although the markers name version 9's
      * ciphers or are missing: 11.0 to 11.2 saved none with migrateWithBackup.
      */
-    private boolean usesCurrentKey() {
+    private boolean usesCurrentKey() throws Exception {
         if (factory.getCurrentKeyAlgorithm() == KeyCipherAlgorithm.AES_GCM_NoPadding) {
             return false; // Can't be checked without a prompt.
         }
         ExistingDataKeys current = ExistingDataKeys.loadCurrent(context, config);
+        throwIfLossIsUnproven(current);
         boolean isUsed = false;
         for (Map.Entry<String, ?> entry : data.getAll().entrySet()) {
             if (!isEntry(entry)) {

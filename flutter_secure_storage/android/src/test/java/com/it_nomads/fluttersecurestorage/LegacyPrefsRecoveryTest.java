@@ -10,6 +10,7 @@ import static org.junit.Assert.assertThrows;
 import static org.junit.Assert.assertTrue;
 
 import android.content.Context;
+import android.os.SystemClock;
 
 import com.google.crypto.tink.Aead;
 import com.google.crypto.tink.DeterministicAead;
@@ -27,6 +28,8 @@ import org.junit.Test;
 import org.junit.runner.RunWith;
 import org.robolectric.RobolectricTestRunner;
 import org.robolectric.annotation.Config;
+import org.robolectric.util.ReflectionHelpers;
+import org.robolectric.util.ReflectionHelpers.ClassParameter;
 
 import java.security.InvalidKeyException;
 import java.security.KeyStore;
@@ -215,5 +218,27 @@ public class LegacyPrefsRecoveryTest {
         FakeAndroidKeyStore.failExistingAesKeysWith(null);
         deleteAll("a");
         assertNull(store.read(options(), "a"));
+    }
+
+    @Test
+    public void corruptedMasterKey_opensTheStoreWithoutTheOldValues() {
+        FakeAndroidKeyStore.failExistingAesKeysWith(new InvalidKeyException(ReflectionHelpers.<Exception>callConstructor(
+                android.security.KeyStoreException.class, ClassParameter.from(int.class, -33),
+                ClassParameter.from(String.class, "Invalid key blob"))));
+
+        assertNull(store.read(options(), "a"));
+        store.write(options(), "a", "new");
+        assertEquals("new", store.read(options(), "a"));
+    }
+
+    @Test
+    public void lostMasterKey_isOnlyLookedForOnce() throws Exception {
+        deleteKeystoreKey(LegacyEncryptedPrefsMigration.MASTER_KEY_ALIAS);
+        store.write(options(), "b", "1");
+
+        long before = SystemClock.uptimeMillis();
+        deleteAll("b");
+        deleteAll(null);
+        assertEquals(0, SystemClock.uptimeMillis() - before);
     }
 }

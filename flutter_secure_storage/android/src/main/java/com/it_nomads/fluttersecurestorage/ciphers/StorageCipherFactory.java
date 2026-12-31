@@ -228,7 +228,13 @@ public class StorageCipherFactory {
         return explain(failure, KeyCipherImplementationRSAOAEP.works(context, config));
     }
 
-    static Exception explain(Exception failure, boolean keyWorks) {
+    /**
+     * What {@code failure} to use a stored key proves: either an exception that
+     * {@code FailureClassifier} takes for a lost key, or one that proves nothing.
+     *
+     * @param keyWorks whether the Keystore key itself was seen working
+     */
+    public static Exception explain(Exception failure, boolean keyWorks) {
         boolean badPadding = isCausedBy(failure, BadPaddingException.class);
         // Which of the two a wrong key gives depends on the device. Other failures, such as
         // refusing to start the operation, aren't about the stored data key.
