@@ -5,11 +5,13 @@ import static com.it_nomads.fluttersecurestorage.StoreHarness.biometric;
 import static com.it_nomads.fluttersecurestorage.StoreHarness.options;
 
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertNotEquals;
 import static org.junit.Assert.assertNull;
 
 import android.content.Context;
 import android.content.SharedPreferences;
 
+import com.it_nomads.fluttersecurestorage.ciphers.KeyCipherAlgorithm;
 import com.it_nomads.fluttersecurestorage.ciphers.StorageCipherFactory;
 
 import org.junit.After;
@@ -18,10 +20,16 @@ import org.junit.Test;
 import org.junit.runner.RunWith;
 import org.robolectric.RobolectricTestRunner;
 import org.robolectric.annotation.Config;
+import org.robolectric.util.ReflectionHelpers;
+import org.robolectric.util.ReflectionHelpers.ClassParameter;
 
 import java.security.InvalidKeyException;
+import java.security.Key;
 import java.security.KeyStore;
+import java.util.HashSet;
+import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 import javax.crypto.BadPaddingException;
 
@@ -218,5 +226,138 @@ public class UnprovenLossTest {
 
         assertEquals(false, store.upgradeStatus(options).get("willDiscardOnNextAccess"));
         assertEquals("secret", store.read(options, "token"));
+    }
+
+    private static InvalidKeyException corruptedKey() {
+        return new InvalidKeyException(ReflectionHelpers.<Exception>callConstructor(android.security.KeyStoreException.class,
+                ClassParameter.from(int.class, -33), ClassParameter.from(String.class, "Invalid key blob")));
+    }
+
+    @Test
+    public void version9DataUnderAnotherKeyPrefix_keepsItsKeyDuringAnOutage() throws Exception {
+        Version9.defaults(store).write(prefs("Other"), "mine", "k", "w");
+        FakeAndroidKeyStore.failRsaUnwrapWith(BROKEN, 100000);
+        store.open(biometric()).failure();
+
+        FakeAndroidKeyStore.failRsaUnwrapWith(null, 0);
+        store.restart();
+        assertEquals("w", store.read(options("sharedPreferencesName", "Other", "preferencesKeyPrefix", "mine"), "k"));
+    }
+
+    @Test
+    public void filesOfOtherPlugins_areNoStores() throws Exception {
+        prefs("SomePlugin").edit().putString("last_token", "dGhpcyBpcyBub3QgYSBjaXBoZXJ0ZXh0IG9mIHRoaXMgcGx1Z2lu").commit();
+        Version9.defaults(store).write("token", "secret");
+        FakeAndroidKeyStore.failRsaUnwrapWith(BROKEN, 100000);
+        deleteAll(biometric());
+
+        store.write(biometric(), "token", "new");
+        assertEquals("new", store.read(biometric(), "token"));
+    }
+
+    @Test
+    public void corruptedRsaKey_isReplacedAlthoughItAlsoProtectsAnOldKey() throws Exception {
+        Map<String, Object> other = options("sharedPreferencesName", "Other");
+        Version9.defaults(store).write("token", "secret");
+        store.read(biometric(), "token"); // Moves the old key under the RSA key.
+        store.restart();
+        store.write(other, "k", "w");
+        store.restart();
+        Map<String, Object> third = options("sharedPreferencesName", "Third");
+        store.write(third, "a", "1");
+        store.restart();
+
+        String alias = Version9.alias(store) + "OAEP";
+        Key broken = rsaKey(alias);
+        FakeAndroidKeyStore.failRsaUnwrapWith(corruptedKey(), 100000);
+        store.read(third, "a");
+
+        assertNotEquals("The corrupted key is still there", broken, rsaKey(alias));
+    }
+
+    private static Key rsaKey(String alias) throws Exception {
+        KeyStore keyStore = KeyStore.getInstance("AndroidKeyStore");
+        keyStore.load(null);
+        return keyStore.getKey(alias, null);
+    }
+
+    @Test
+    public void lostStoreNextToAnotherOne_isEmptiedAtOnce() throws Exception {
+        store.write(biometric("sharedPreferencesName", "X"), "k", "x");
+        store.restart();
+        Map<String, Object> namespaced = biometric("storageNamespace", "N");
+        store.write(namespaced, "token", "secret");
+        store.restart();
+        KeyStore keyStore = KeyStore.getInstance("AndroidKeyStore");
+        keyStore.load(null);
+        for (String alias : List.copyOf(FakeAndroidKeyStore.aliases())) {
+            if (!alias.equals(Version9.alias(store))) {
+                keyStore.deleteEntry(alias);
+            }
+        }
+
+        store.open(namespaced).get();
+        assertEquals(Set.of(), entries("N"));
+        store.restart();
+        assertEquals("x", store.read(biometric("sharedPreferencesName", "X"), "k"));
+    }
+
+    private Set<String> entries(String file) {
+        Set<String> keys = new HashSet<>(prefs(file).getAll().keySet());
+        keys.removeIf(key -> !key.startsWith(PREFIX));
+        return keys;
+    }
+
+    @Test
+    public void outageWithoutMigration_doesNotDeleteDataInTheCurrentFormat() {
+        Map<String, Object> options = options("migrateOnAlgorithmChange", "false");
+        store.write(options, "token", "secret");
+        prefs("FlutterSecureStorageConfiguration:FlutterSecureStorage").edit().clear().commit(); // As 11.2.0 left it.
+        store.restart();
+        FakeAndroidKeyStore.failRsaUnwrapWith(BROKEN, 100000);
+        store.open(options).failure();
+
+        FakeAndroidKeyStore.failRsaUnwrapWith(null, 0);
+        store.restart();
+        assertEquals("secret", store.read(options, "token"));
+    }
+
+    @Test
+    public void leftoverBackupWithoutMigration_doesNotDeleteDataInTheCurrentFormat() {
+        Map<String, Object> options = options("migrateOnAlgorithmChange", "false");
+        store.write(options, "token", "secret");
+        SharedPreferences config = prefs("FlutterSecureStorageConfiguration:FlutterSecureStorage");
+        config.edit().clear().putString("FlutterSecureStorageBackupStatus", "complete").commit();
+        String token = PREFIX + "_token";
+        store.data().edit().putString(token + "_BACKUP", store.data().getString(token, null)).commit();
+        store.restart();
+
+        assertEquals("secret", store.read(options, "token"));
+    }
+
+    @Test
+    public void goingBackToVersion9_andUpdatingAgain_keepsTheNewData() throws Exception {
+        store.write(biometric(), "token", "old");
+        deleteAll(biometric());
+        Version9.defaults(store).write("token", "secret");
+
+        assertEquals("secret", store.read(options(), "token"));
+        store.restart();
+        assertEquals("secret", store.read(options(), "token"));
+    }
+
+    @Test
+    public void rsaKeyThatMayProtectAnOldKey_isNotDeletedDuringAnOutage() throws Exception {
+        Version9.defaults(store).write("token", "secret");
+        store.prompt.failNextWith(FakePrompt.USER_CANCELED);
+        store.open(biometric()).failure(); // The old key was moved under the current RSA key.
+        store.restart();
+
+        FakeAndroidKeyStore.failRsaUnwrapWith(BROKEN, 100000);
+        StorageCipherFactory.deleteKeyMaterial(store.context, new FlutterSecureStorageConfig(options()),
+                KeyCipherAlgorithm.RSA_ECB_OAEPwithSHA_256andMGF1Padding);
+
+        FakeAndroidKeyStore.failRsaUnwrapWith(null, 0);
+        assertEquals("secret", store.read(biometric(), "token"));
     }
 }

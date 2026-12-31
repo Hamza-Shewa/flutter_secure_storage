@@ -537,9 +537,10 @@ public class FlutterSecureStorage {
             }
             SharedPreferences data = context.getSharedPreferences(name, Context.MODE_PRIVATE);
             NamespacedConfigSource markers = new NamespacedConfigSource(context, name);
-            // Older versions had no config file per store. Then the key prefix gives it away.
+            // Older versions had no config file per store.
             boolean isStore = markers.getAll().isEmpty()
-                    ? !entriesOf(data).isEmpty() : StoreMigration.hasEntries(data);
+                    ? !entriesOf(data).isEmpty() || StoreMigration.looksLikeOldStore(data)
+                    : StoreMigration.hasEntries(data);
             KeyCipherAlgorithm saved = StoreMigration.savedKeyAlgorithm(data, markers);
             boolean hasOwnKey = StorageCipherFactory.readWrappedKey(
                     context, config.withStorageNamespace(name), current) != null;
@@ -649,7 +650,7 @@ public class FlutterSecureStorage {
         KeyCipherAlgorithm unlocked = hasWrongMarkers ? KeyCipherAlgorithm.AES_GCM_NoPadding : from;
         // Otherwise an older version already changed the markers, or left only a backup.
         boolean isRequested = storageCipherFactory.requiresReEncryption();
-        if (isRequested && !config.shouldMigrateOnAlgorithmChange()) {
+        if (isRequested && !config.shouldMigrateOnAlgorithmChange() && migration.needsNewKey()) {
             if (!config.shouldDeleteOnFailure()) {
                 throw new Exception("The algorithm of this store changed. Enable migrateOnAlgorithmChange=true "
                         + "to keep its data, or resetOnError=true to delete it.");
@@ -748,6 +749,9 @@ public class FlutterSecureStorage {
                 byte[] appKey = BiometricNamespaceKeyRecovery.decryptSourceAppKey(context, config, sourceCipher);
                 if (!BiometricNamespaceKeyRecovery.decryptsOwnData(context, config, appKey)) {
                     Log.w(TAG, "The biometric key at the old location belongs to another store, leaving it there");
+                    if (triedOtherLocation && config.shouldDeleteOnFailure()) {
+                        discardEntries(ownKeys()); // The key at the new location was lost as well.
+                    }
                     callback.onSuccess(null);
                     return;
                 }

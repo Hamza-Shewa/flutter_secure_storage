@@ -7,6 +7,7 @@ import android.util.Log;
 
 import androidx.annotation.Nullable;
 
+import com.it_nomads.fluttersecurestorage.FailureClassifier;
 import com.it_nomads.fluttersecurestorage.FlutterSecureStorageConfig;
 
 import java.security.Key;
@@ -252,7 +253,7 @@ public final class ExistingDataKeys implements StorageCipher {
 
     /**
      * Whether the OAEP key still protects a version 9 data key, see {@link #releaseBiometricAlias}.
-     * Also true if that can't be checked.
+     * Also true if that can't be checked now.
      */
     static boolean oaepKeyIsShared(Context context, FlutterSecureStorageConfig config) {
         SharedPreferences prefs = prefs(context, config);
@@ -263,8 +264,10 @@ public final class ExistingDataKeys implements StorageCipher {
                     return true;
                 }
             } catch (Exception e) {
-                Log.w(TAG, "Could not check a stored data key, keeping the key it may need", e);
-                return true;
+                Log.w(TAG, "Could not check a stored data key", e);
+                if (FailureClassifier.classify(e) != FailureClassifier.Verdict.KEY_LOST) {
+                    return true;
+                }
             }
         }
         return false;
