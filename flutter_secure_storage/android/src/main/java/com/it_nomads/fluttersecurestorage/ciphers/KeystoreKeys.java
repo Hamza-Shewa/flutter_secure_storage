@@ -26,6 +26,17 @@ public final class KeystoreKeys {
         return keyStore;
     }
 
+    /** False once repeated lookups agree that the key under {@code alias} has no certificate. */
+    static boolean hasCertificate(String alias) throws Exception {
+        for (int lookup = 1; lookup <= LOOKUPS; lookup++) {
+            if (open().getCertificate(alias) != null) {
+                return true;
+            }
+            SystemClock.sleep(RETRY_DELAY_MS * lookup);
+        }
+        return false;
+    }
+
     /**
      * The key under {@code alias}, or null once repeated lookups agree that there is none. Before
      * Android 12 a Keystore that can't be reached also answers that there is no key.

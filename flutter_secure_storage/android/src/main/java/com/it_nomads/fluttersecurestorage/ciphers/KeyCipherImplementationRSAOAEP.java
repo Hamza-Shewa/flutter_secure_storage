@@ -1,6 +1,7 @@
 package com.it_nomads.fluttersecurestorage.ciphers;
 
 import android.content.Context;
+import android.content.SharedPreferences;
 import android.content.res.Configuration;
 import android.os.Build;
 import android.security.keystore.KeyGenParameterSpec;
@@ -34,6 +35,9 @@ class KeyCipherImplementationRSAOAEP implements KeyCipher {
 
     private static final String KEYSTORE_PROVIDER_ANDROID = "AndroidKeyStore";
     private static final String TYPE_RSA = "RSA";
+    // Set while the key is being created. Before Android 12 a process that is killed then can
+    // leave a private key without a certificate, which can't wrap anything.
+    private static final String UNFINISHED_KEY = "UnfinishedKeyOAEP";
     private final String keyAlias;
     private final Context context;
     private final FlutterSecureStorageConfig config;
@@ -137,8 +141,22 @@ class KeyCipherImplementationRSAOAEP implements KeyCipher {
         // A missing certificate doesn't mean that: unwrapping works without it.
         boolean inUse = ExistingDataKeys.areStored(context, config);
         Key privateKey = inUse ? KeystoreKeys.find(keyAlias) : KeystoreKeys.open().getKey(keyAlias, null);
-        if (privateKey == null) {
+        SharedPreferences prefs = context.getSharedPreferences(
+                config.getEffectiveKeyStoragePrefsName(), Context.MODE_PRIVATE);
+        boolean isUnfinished = prefs.contains(UNFINISHED_KEY);
+        if (privateKey == null || (isUnfinished && !KeystoreKeys.hasCertificate(keyAlias))) {
+            commit(prefs.edit().putBoolean(UNFINISHED_KEY, true));
             createKeys(context);
+            isUnfinished = true;
+        }
+        if (isUnfinished) {
+            commit(prefs.edit().remove(UNFINISHED_KEY)); // Before the key protects anything.
+        }
+    }
+
+    private static void commit(SharedPreferences.Editor editor) throws Exception {
+        if (!editor.commit()) {
+            throw new Exception("Failed to save the state of the Keystore key to disk");
         }
     }
 
