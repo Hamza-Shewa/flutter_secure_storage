@@ -195,6 +195,9 @@ final class StoreMigration {
             }
             if (decrypts(current, entry.getValue())) {
                 isUsed = true;
+            } else if (entry.getKey().endsWith(MigrationBackup.BACKUP_SUFFIX)
+                    && decrypts(current, data.getAll().get(withoutBackupSuffix(entry.getKey())))) {
+                isUsed = true; // An old copy of an entry that was already converted.
             } else if (decrypts(existingKeys(), entry.getValue())) {
                 return false;
             }

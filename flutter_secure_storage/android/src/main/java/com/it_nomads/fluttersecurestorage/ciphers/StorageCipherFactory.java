@@ -236,9 +236,7 @@ public class StorageCipherFactory {
      */
     public static Exception explain(Exception failure, boolean keyWorks) {
         boolean badPadding = isCausedBy(failure, BadPaddingException.class);
-        // Which of the two a wrong key gives depends on the device. Other failures, such as
-        // refusing to start the operation, aren't about the stored data key.
-        if (keyWorks && (badPadding || isCausedBy(failure, IllegalBlockSizeException.class))) {
+        if (keyWorks && isWrongKey(failure)) {
             return new KeyLostException("The stored data key belongs to another Keystore key", failure);
         }
         if (badPadding) {
@@ -248,6 +246,15 @@ public class StorageCipherFactory {
             return unproven;
         }
         return failure;
+    }
+
+    /**
+     * Whether {@code failure} is what unwrapping with the wrong key gives. Which of the two
+     * depends on the device. Other failures, such as refusing to start the operation, aren't
+     * about the stored data key.
+     */
+    static boolean isWrongKey(Exception failure) {
+        return isCausedBy(failure, BadPaddingException.class) || isCausedBy(failure, IllegalBlockSizeException.class);
     }
 
     private static boolean isCausedBy(Throwable failure, Class<? extends Throwable> type) {

@@ -262,4 +262,14 @@ public class LegacyPrefsRecoveryTest {
                     store.data(), new NamespacedConfigSource(store.context, StoreHarness.DATA_PREFS)));
         }
     }
+
+    @Test
+    public void valueDeletedDuringAShortFailure_staysDeletedWithFillMissing() throws Exception {
+        useStoreWithoutRecovery();
+        FakeAndroidKeyStore.failExistingAesKeysWith(new InvalidKeyException("Unknown Keystore error"), 2);
+        deleteAll("a");
+
+        store.restart();
+        assertNull(store.read(FILL, "a"));
+    }
 }

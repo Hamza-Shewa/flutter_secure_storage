@@ -300,4 +300,53 @@ public class InterruptedMigrationTest {
         store.restart();
         assertEquals("secret", store.read(options(), "token"));
     }
+
+    @Test
+    public void halfRsaKeyOfAnOlderVersion_isReplacedIfNothingNeedsIt() throws Exception {
+        Version9.defaults(store).write("token", "secret");
+        FakeAndroidKeyStore.killRsaGeneration(true);
+        store.open(options()).failure();
+        FakeAndroidKeyStore.killRsaGeneration(false);
+        store.keys().edit().remove("UnfinishedKeyOAEP").commit(); // Older versions don't set it.
+
+        store.restart();
+        assertEquals("secret", store.read(options(), "token"));
+        store.restart();
+        assertEquals("secret", store.read(options(), "token"));
+    }
+
+    @Test
+    public void markerLeftByAnOutage_doesNotReplaceAKeyInUse() {
+        store.write(options(), "token", "secret");
+        store.restart();
+        store.keys().edit().putBoolean("UnfinishedKeyOAEP", true).commit();
+        FakeAndroidKeyStore.hideCertificates(100000);
+        store.open(options());
+
+        FakeAndroidKeyStore.hideCertificates(0);
+        store.restart();
+        assertEquals("secret", store.read(options(), "token"));
+    }
+
+    @Test
+    public void backupUnderTheOldKeyAndDamagedEntry_leaveTheRestReadable() throws Exception {
+        String token = PREFIX + "_token";
+        Version9.defaults(store).write("token", "secret");
+        String oldValue = store.data().getString(token, null);
+        Map<String, ?> oldKeys = Map.copyOf(store.keys().getAll());
+        store.read(options(), "token"); // Converts it.
+
+        SharedPreferences.Editor keys = store.keys().edit();
+        for (Map.Entry<String, ?> old : oldKeys.entrySet()) {
+            keys.putString(old.getKey(), (String) old.getValue());
+        }
+        keys.commit();
+        // As 10.3.4 left it when it was killed before it saved the markers.
+        store.context.getSharedPreferences("FlutterSecureStorageConfiguration:FlutterSecureStorage", Context.MODE_PRIVATE)
+                .edit().clear().putString("FlutterSecureStorageBackupStatus", "complete").commit();
+        store.data().edit().putString(token + "_BACKUP", oldValue).putString(PREFIX + "_bad", "AAAA").commit();
+        store.restart();
+
+        assertEquals("secret", store.read(options("resetOnError", "false"), "token"));
+    }
 }

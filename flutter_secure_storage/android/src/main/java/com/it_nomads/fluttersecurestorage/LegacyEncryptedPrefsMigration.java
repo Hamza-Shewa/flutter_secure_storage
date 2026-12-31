@@ -291,8 +291,11 @@ final class LegacyEncryptedPrefsMigration {
         boolean isWanted = isWanted(config, dataPrefs, configSource);
         Map<String, LegacyEntry> legacy;
         try {
-            // Data that stays away anyway is not worth waiting for on every call.
-            legacy = isWanted ? readOwn(context, config, dataPrefs) : readOnce(context, config, dataPrefs);
+            if (!isWanted && !KeystoreKeys.seesKey(MASTER_KEY_ALIAS)) {
+                // Data that stays away anyway is not worth waiting for on every call.
+                throw new KeyLostException("The master key of EncryptedSharedPreferences is missing");
+            }
+            legacy = readOwn(context, config, dataPrefs);
         } catch (Exception e) {
             Log.w(TAG, "Could not read the legacy EncryptedSharedPreferences data to delete it", e);
             if (key == null) { // Never bring it back.
