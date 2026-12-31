@@ -168,6 +168,25 @@ public class UnprovenLossTest {
     }
 
     @Test
+    public void version9KeyThatUnwrapsToNothing_isLost() throws Exception {
+        for (Map<String, Object> options : new Map[] {options(), biometric()}) {
+            tearDown();
+            setUp();
+            store.data().edit().clear().commit();
+            store.keys().edit().clear().commit();
+            new NamespacedConfigSource(store.context, StoreHarness.DATA_PREFS).edit().clear().commit();
+            Version9.defaults(store).write("token", "secret");
+            byte[] wrapped = Base64.decode(store.keys().getString(Version9.CBC_KEY, null), Base64.DEFAULT);
+
+            FakeAndroidKeyStore.answerRsaUnwrapOf(wrapped, new byte[0]);
+            assertNull(store.read(options, "token"));
+            store.write(options, "token", "new");
+            store.restart();
+            assertEquals("new", store.read(options, "token"));
+        }
+    }
+
+    @Test
     public void emptyStoreDuringAnOutage_keepsTheMovedKeyOfAnotherStore() throws Exception {
         Map<String, Object> other = biometric("sharedPreferencesName", "Other");
         Version9.defaults(store).write(prefs("Other"), PREFIX, "k", "w");

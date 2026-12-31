@@ -37,7 +37,6 @@ public final class ExistingDataKeys implements StorageCipher {
     private static final String GCM_KEY = StorageCipherImplementationGCM.WRAPPED_KEY_PREF;
     // The mistyped name that version 9 stored the AES-GCM data key under.
     static final String LEGACY_V9_KEY = "VGhpcyBpcyB0aGUga2V5IGZvcihBIHNlY3XyZZBzdG9yYWdlIEFFUyBLZXkK";
-    private static final int DATA_KEY_SIZE = 16;
 
     private final List<StorageCipher> gcm = new ArrayList<>();
     private final List<StorageCipher> cbc = new ArrayList<>();
@@ -144,16 +143,10 @@ public final class ExistingDataKeys implements StorageCipher {
         if (!rsa.exists()) {
             return null;
         }
-        byte[] bytes;
-        try {
-            bytes = Base64.decode(wrapped, Base64.DEFAULT);
-        } catch (IllegalArgumentException e) {
-            return null;
-        }
         Exception error = null;
         for (int attempt = 0; attempt < 2; attempt++) { // Some Keystores fail once and then work.
             try {
-                return dataKey(rsa, bytes);
+                return StorageCipherImplementationGCM.unwrapKey(rsa, wrapped);
             } catch (Exception e) {
                 error = e;
             }
@@ -161,7 +154,7 @@ public final class ExistingDataKeys implements StorageCipher {
         if (rsa.works()) {
             // The failures so far may be from before it worked again.
             try {
-                return dataKey(rsa, bytes);
+                return StorageCipherImplementationGCM.unwrapKey(rsa, wrapped);
             } catch (Exception e) {
                 if (StorageCipherFactory.isWrongKey(e)) {
                     return null;
@@ -170,14 +163,6 @@ public final class ExistingDataKeys implements StorageCipher {
             }
         }
         throw StorageCipherFactory.explain(error, false);
-    }
-
-    /** Null if {@code rsa} unwraps {@code wrapped} to something else, which some devices do with a wrong key. */
-    @Nullable
-    private static Key dataKey(KeyCipherImplementationRSA18 rsa, byte[] wrapped) throws Exception {
-        Key key = rsa.unwrap(wrapped, StorageCipherImplementationGCM.KEY_ALGORITHM);
-        byte[] encoded = key.getEncoded();
-        return encoded != null && encoded.length == DATA_KEY_SIZE ? key : null;
     }
 
     private static SharedPreferences prefs(Context context, FlutterSecureStorageConfig config) {
