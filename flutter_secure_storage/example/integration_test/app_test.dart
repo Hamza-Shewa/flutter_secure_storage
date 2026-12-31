@@ -594,6 +594,11 @@ void main() {
 Duration duration = const Duration(milliseconds: 300);
 
 Future<HomePageObject> _setupHomePage(WidgetTester tester) async {
+  // The real keyboard, when it opens for the first time, can put the old text
+  // back after enterText().
+  tester.testTextInput.register();
+  addTearDown(tester.testTextInput.unregister);
+
   await tester.pumpWidget(const MaterialApp(home: HomePage()));
   await tester.pumpAndSettle(duration);
   final pageObject = HomePageObject(tester);
@@ -630,9 +635,6 @@ class HomePageObject {
     await tester.pumpAndSettle(duration);
 
     await _tap(find.byKey(const Key('save')));
-
-    await Future<void>.delayed(const Duration(seconds: 1));
-    await tester.pumpAndSettle(duration);
   }
 
   Future<void> deleteRow(int index) async {
@@ -663,8 +665,7 @@ class HomePageObject {
     await tester.pumpAndSettle(duration);
 
     // Confirm the action
-    await tester.tap(find.text('OK'));
-    await tester.pumpAndSettle(duration);
+    await _tap(find.text('OK'));
 
     // Verify the SnackBar message
     final expectedText = 'Contains Key: $expectedResult';
@@ -689,8 +690,7 @@ class HomePageObject {
     await tester.pumpAndSettle(duration);
 
     // Confirm the action
-    await tester.tap(find.text('OK'));
-    await tester.pumpAndSettle(duration);
+    await _tap(find.text('OK'));
 
     // Verify the SnackBar message
     expect(find.text('value: $expectedValue'), findsOneWidget);
@@ -731,6 +731,19 @@ class HomePageObject {
       reason: 'Widget not found for tapping: $finder',
     );
     await tester.tap(finder);
+    await tester.pumpAndSettle(duration);
+    await _waitForStorage();
+  }
+
+  /// Waits for the calls the app made, which pumpAndSettle() doesn't do.
+  ///
+  /// The plugin answers calls in order, so an answer to this call means that
+  /// the app has its answer too. The app may then make another call: a write or
+  /// a delete is followed by a readAll.
+  Future<void> _waitForStorage() async {
+    for (var i = 0; i < 3; i++) {
+      await const FlutterSecureStorage().readAll();
+    }
     await tester.pumpAndSettle(duration);
   }
 }
