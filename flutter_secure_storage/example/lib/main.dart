@@ -88,6 +88,7 @@ class HomePageState extends State<HomePage> {
   Future<void> _readAll() async {
     try {
       final all = await _storage.readAll();
+      if (!mounted) return;
       setState(() {
         _items
           ..clear()
