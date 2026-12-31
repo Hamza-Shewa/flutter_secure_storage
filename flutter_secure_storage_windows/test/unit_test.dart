@@ -1324,6 +1324,11 @@ void main() {
       }),
     );
 
+    // The source would be the decrypted data.
+    final throwsWithoutSource = throwsA(
+      isA<FormatException>().having((e) => e.source, 'source', isNull),
+    );
+
     test(
       'load - throws FormatException for DPAPI-encrypted invalid UTF-8 bytes',
       () => withFfi(() async {
@@ -1338,7 +1343,7 @@ void main() {
           );
 
           final storage = DpapiJsonFileMapStorage();
-          await expectLater(storage.load({}), throwsFormatException);
+          await expectLater(storage.load({}), throwsWithoutSource);
           // The only copy must stay where it is.
           expect(file.existsSync(), isTrue);
         } finally {
@@ -1359,7 +1364,7 @@ void main() {
           );
 
           final storage = DpapiJsonFileMapStorage();
-          await expectLater(storage.load({}), throwsFormatException);
+          await expectLater(storage.load({}), throwsWithoutSource);
           // The only copy must stay where it is.
           expect(file.existsSync(), isTrue);
         } finally {

@@ -4,7 +4,9 @@
 
 ### Behavior changes
 
-* Data that can't be decrypted or read returns an error and is kept. It used to count as an empty store, and the next write replaced it. Call `deleteAll()` to start over.
+* A read of a file that can't be opened or decrypted returns an error, and the file is kept. It used to count as an empty store, and the next write replaced it.
+* `write()` moves a file that is proven damaged to `flutter_secure_storage.dat.corrupt` and starts an empty store. For any other failure it returns the error and changes nothing.
+* `deleteAll()` starts over. It also deletes the `.corrupt` files.
 
 ### Bug fixes
 
