@@ -72,6 +72,7 @@ public final class FakeAndroidKeyStore {
         boolean acceptsCredential;
         boolean invalidated;
         InvalidKeyException initFailure;
+        int initFailuresLeft;
     }
 
     private static final class Operation {
@@ -137,8 +138,14 @@ public final class FakeAndroidKeyStore {
 
     /** Like {@link #failAesInitWith}, but only for the keys that exist now. New keys work. */
     public static void failExistingAesKeysWith(InvalidKeyException failure) {
+        failExistingAesKeysWith(failure, Integer.MAX_VALUE);
+    }
+
+    /** Like {@link #failExistingAesKeysWith(InvalidKeyException)}, for the next {@code times} uses of each key. */
+    public static void failExistingAesKeysWith(InvalidKeyException failure, int times) {
         for (Entry entry : ENTRIES.values()) {
             entry.initFailure = failure;
+            entry.initFailuresLeft = times;
         }
     }
 
@@ -358,6 +365,7 @@ public final class FakeAndroidKeyStore {
             entry.acceptsCredential = Build.VERSION.SDK_INT >= Build.VERSION_CODES.R
                     && (spec.getUserAuthenticationType() & KeyProperties.AUTH_DEVICE_CREDENTIAL) != 0;
             entry.initFailure = newAesKeyFailure;
+            entry.initFailuresLeft = Integer.MAX_VALUE;
             ENTRIES.put(spec.getKeystoreAlias(), entry);
             return (SecretKey) entry.key;
         }
@@ -437,7 +445,7 @@ public final class FakeAndroidKeyStore {
             if (aesInitFailure != null) {
                 throw aesInitFailure;
             }
-            if (entry.initFailure != null) {
+            if (entry.initFailure != null && entry.initFailuresLeft-- > 0) {
                 throw entry.initFailure;
             }
             if (unlockedWithPin && entry.spec.isUnlockedDeviceRequired()) {

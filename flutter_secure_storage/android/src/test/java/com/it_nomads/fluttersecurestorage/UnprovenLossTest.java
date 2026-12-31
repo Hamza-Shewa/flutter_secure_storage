@@ -10,6 +10,7 @@ import static org.junit.Assert.assertNull;
 
 import android.content.Context;
 import android.content.SharedPreferences;
+import android.util.Base64;
 
 import com.it_nomads.fluttersecurestorage.ciphers.KeyCipherAlgorithm;
 import com.it_nomads.fluttersecurestorage.ciphers.StorageCipherFactory;
@@ -245,14 +246,35 @@ public class UnprovenLossTest {
     }
 
     @Test
-    public void filesOfOtherPlugins_areNoStores() throws Exception {
-        prefs("SomePlugin").edit().putString("last_token", "dGhpcyBpcyBub3QgYSBjaXBoZXJ0ZXh0IG9mIHRoaXMgcGx1Z2lu").commit();
+    public void filesThatAreNoStores_doNotBlockTheWayOut() throws Exception {
+        // How shared_preferences used to store lists, and a kept copy of an old key.
+        String list = "VGhpcyBpcyB0aGUgcHJlZml4IGZvciBhIGxpc3Qu" + Base64.encodeToString(new byte[100], Base64.DEFAULT);
+        prefs("FlutterSharedPreferences").edit().putString("flutter.recent_items", list).commit();
         Version9.defaults(store).write("token", "secret");
+        store.keys().edit().putString("Some_Key_BACKUP", Base64.encodeToString(new byte[256], Base64.DEFAULT)).commit();
         FakeAndroidKeyStore.failRsaUnwrapWith(BROKEN, 100000);
         deleteAll(biometric());
 
         store.write(biometric(), "token", "new");
         assertEquals("new", store.read(biometric(), "token"));
+    }
+
+    @Test
+    public void leftoverBackupAndDamagedEntry_leaveTheRestReadable() {
+        Map<String, Object> options = options("resetOnError", "false");
+        store.write(options, "token", "secret");
+        prefs("FlutterSecureStorageConfiguration:FlutterSecureStorage").edit().clear()
+                .putString("FlutterSecureStorageBackupStatus", "complete").commit(); // As 11.2.0 left it.
+        String token = PREFIX + "_token";
+        String damaged = Base64.encodeToString(new byte[40], Base64.DEFAULT);
+        store.data().edit().putString(token + "_BACKUP", store.data().getString(token, null))
+                .putString(PREFIX + "_bad", damaged).putString(PREFIX + "_bad_BACKUP", damaged).commit();
+        store.restart();
+
+        assertEquals("secret", store.read(options, "token"));
+        store.restart();
+        assertEquals("secret", store.read(options, "token"));
+        assertEquals(damaged, store.data().getString(PREFIX + "_bad", null));
     }
 
     @Test

@@ -232,13 +232,34 @@ public class LegacyPrefsRecoveryTest {
     }
 
     @Test
-    public void lostMasterKey_isOnlyLookedForOnce() throws Exception {
+    public void lostMasterKey_doesNotSlowDownEveryDelete() throws Exception {
         deleteKeystoreKey(LegacyEncryptedPrefsMigration.MASTER_KEY_ALIAS);
         store.write(options(), "b", "1");
+        store.restart();
+        store.write(options(), "b", "2");
 
         long before = SystemClock.uptimeMillis();
         deleteAll("b");
         deleteAll(null);
         assertEquals(0, SystemClock.uptimeMillis() - before);
+    }
+
+    @Test
+    public void outageDuringTheUpgradeCheck_doesNotHideTheOldValuesLater() {
+        FakeAndroidKeyStore.hideKeys(100000);
+        store.upgradeStatus(options());
+        FakeAndroidKeyStore.hideKeys(0);
+
+        assertEquals("1", store.read(options(), "a"));
+    }
+
+    @Test
+    public void outageThatEndsAtAnyMoment_provesNoLoss() {
+        FlutterSecureStorageConfig config = new FlutterSecureStorageConfig(options());
+        for (int failures = 1; failures <= 12; failures++) {
+            FakeAndroidKeyStore.failExistingAesKeysWith(new InvalidKeyException("Unknown Keystore error"), failures);
+            assertTrue("After " + failures, LegacyEncryptedPrefsMigration.isPending(store.context, config,
+                    store.data(), new NamespacedConfigSource(store.context, StoreHarness.DATA_PREFS)));
+        }
     }
 }
