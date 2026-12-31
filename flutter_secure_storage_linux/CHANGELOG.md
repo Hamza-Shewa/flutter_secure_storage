@@ -4,7 +4,7 @@
 
 ### Behavior changes
 
-* **linux:** data of an older version that can't be read or is malformed, and a keyring that stays locked, return an error instead of `null` or an empty result. Call `deleteAll()` to start over.
+* **linux:** data of an older version that can't be read or is malformed, and a keyring that stays locked, return an error instead of `null` or an empty result. Call `deleteAll()` to start over. That deletes all stored data, also what could still be read.
 * **linux:** `deleteAll()` returns an error when it could not delete everything, for example old data in a locked keyring.
 
 ### Bug fixes

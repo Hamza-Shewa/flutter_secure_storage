@@ -14,7 +14,7 @@
 * **darwin:** overwriting an item that is protected by `accessControlFlags` or `useSecureEnclave` can now show the authentication prompt. The item is updated in place, while it used to be deleted and added again. If the prompt is cancelled, the write fails and the old value stays.
 * **darwin:** authentication is no longer skipped when the device was unlocked in the last 30 seconds. With `useSecureEnclave`, the keychain queries of one call still share one authentication. With only `accessControlFlags` they don't, so one call can prompt more than once.
 * **darwin:** `delete` and `deleteAll` with `useSecureEnclave: true` return an error when an iCloud copy remains, for example from before that option was used. They used to report success. The local data is deleted, but the iCloud copy is kept, because deleting it removes it from all devices. To delete it too, call them with `useSecureEnclave: false`.
-* **darwin:** on macOS with `usesDataProtectionKeychain: false`, `deleteAll` returns an error when an item could not be deleted, for example because another app with the same `accountName` stored it.
+* **darwin:** on macOS with `usesDataProtectionKeychain: false`, `deleteAll` returns an error when an item could not be deleted, for example because another app with the same `accountName` stored it. That keychain is shared by all apps of the user, so set your own `accountName`.
 
 
 ### Bug Fixes
