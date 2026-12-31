@@ -11,6 +11,10 @@ import static org.junit.Assert.assertTrue;
 
 import android.content.Context;
 import android.content.SharedPreferences;
+import android.util.Base64;
+
+import com.it_nomads.fluttersecurestorage.ciphers.KeyCipherAlgorithm;
+import com.it_nomads.fluttersecurestorage.ciphers.StorageCipherFactory;
 
 import org.junit.After;
 import org.junit.Before;
@@ -21,6 +25,8 @@ import org.robolectric.annotation.Config;
 
 import java.security.InvalidKeyException;
 import java.util.Map;
+
+import javax.crypto.BadPaddingException;
 
 /** What a migration of 10.x or 11.0 to 11.2 leaves on disk when the process dies in it. */
 @RunWith(RobolectricTestRunner.class)
@@ -323,6 +329,23 @@ public class InterruptedMigrationTest {
         FakeAndroidKeyStore.hideCertificates(100000);
         store.open(options());
 
+        FakeAndroidKeyStore.hideCertificates(0);
+        store.restart();
+        assertEquals("secret", store.read(options(), "token"));
+    }
+
+    @Test
+    public void keyRefusingItsDataKeyForAMoment_isNotReplacedWithoutAMarker() {
+        store.write(options(), "token", "secret");
+        store.restart();
+        String wrapped = StorageCipherFactory.readWrappedKey(store.context,
+                new FlutterSecureStorageConfig(options()), KeyCipherAlgorithm.RSA_ECB_OAEPwithSHA_256andMGF1Padding);
+        FakeAndroidKeyStore.answerRsaUnwrapOf(Base64.decode(wrapped, Base64.DEFAULT),
+                new InvalidKeyException(new BadPaddingException()));
+        FakeAndroidKeyStore.hideCertificates(100000);
+        store.open(options());
+
+        FakeAndroidKeyStore.answerRsaUnwrapOf(null, null);
         FakeAndroidKeyStore.hideCertificates(0);
         store.restart();
         assertEquals("secret", store.read(options(), "token"));
