@@ -24,12 +24,8 @@ import com.it_nomads.fluttersecurestorage.ciphers.StorageCipherFactory;
 import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 import java.security.GeneralSecurityException;
-import java.util.Collections;
 import java.util.HashMap;
-import java.util.HashSet;
 import java.util.Map;
-import java.util.Set;
-import java.util.WeakHashMap;
 
 /**
  * Moves data written by v9 with {@code encryptedSharedPreferences: true} into the current
@@ -73,9 +69,6 @@ final class LegacyEncryptedPrefsMigration {
     // androidx.security.crypto.EncryptedSharedPreferences value encoding.
     private static final int TYPE_STRING = 0;
     private static final String NULL_VALUE = "__NULL__";
-
-    // Files whose ESP data is proven lost, because finding that out takes a while. Per process.
-    private static final Map<Context, Set<String>> LOST_FILES = new WeakHashMap<>();
 
     private LegacyEncryptedPrefsMigration() {}
 
@@ -157,25 +150,6 @@ final class LegacyEncryptedPrefsMigration {
      */
     private static Map<String, LegacyEntry> readOwn(Context context, FlutterSecureStorageConfig config,
                                                     SharedPreferences dataPrefs) throws Exception {
-        String fileName = config.getEffectiveDataPrefsName();
-        Set<String> lostFiles;
-        synchronized (LOST_FILES) {
-            lostFiles = LOST_FILES.computeIfAbsent(context,
-                    unused -> Collections.synchronizedSet(new HashSet<>()));
-        }
-        if (lostFiles.contains(fileName)) {
-            throw new KeyLostException("The EncryptedSharedPreferences data can't be decrypted any more");
-        }
-        try {
-            return readPatiently(context, config, dataPrefs, fileName);
-        } catch (KeyLostException e) {
-            lostFiles.add(fileName);
-            throw e;
-        }
-    }
-
-    private static Map<String, LegacyEntry> readPatiently(Context context, FlutterSecureStorageConfig config,
-                                                          SharedPreferences dataPrefs, String fileName) throws Exception {
         Exception failure = null;
         for (int attempt = 0; attempt < 3; attempt++) {
             SystemClock.sleep(KeystoreKeys.RETRY_DELAY_MS * attempt);
@@ -183,8 +157,7 @@ final class LegacyEncryptedPrefsMigration {
                 if (KeystoreKeys.find(MASTER_KEY_ALIAS) == null) {
                     throw new KeyLostException("The master key of EncryptedSharedPreferences is missing");
                 }
-                return readLegacyEntries(dataPrefs, fileName, config.getSharedPreferencesKeyPrefix(),
-                        openKeyDaead(context, fileName), openValueAead(context, fileName));
+                return readOnce(context, config, dataPrefs);
             } catch (KeyLostException e) {
                 throw e;
             } catch (Exception e) {
@@ -192,13 +165,24 @@ final class LegacyEncryptedPrefsMigration {
             }
         }
         if (KeystoreKeys.aesKeyWorks(MASTER_KEY_ALIAS)) {
-            throw new KeyLostException("The keysets of EncryptedSharedPreferences are damaged", failure);
+            try {
+                return readOnce(context, config, dataPrefs); // Perhaps it only works again since a moment.
+            } catch (Exception e) {
+                throw new KeyLostException("The keysets of EncryptedSharedPreferences are damaged", e);
+            }
         }
         Exception explained = StorageCipherFactory.explain(failure, false);
         if (FailureClassifier.classify(explained) == FailureClassifier.Verdict.KEY_LOST) {
             throw new KeyLostException("The master key of EncryptedSharedPreferences is damaged", explained);
         }
         throw new Exception("The data of version 9 can't be read right now: " + failure, explained);
+    }
+
+    private static Map<String, LegacyEntry> readOnce(Context context, FlutterSecureStorageConfig config,
+                                                     SharedPreferences dataPrefs) throws Exception {
+        String fileName = config.getEffectiveDataPrefsName();
+        return readLegacyEntries(dataPrefs, fileName, config.getSharedPreferencesKeyPrefix(),
+                openKeyDaead(context, fileName), openValueAead(context, fileName));
     }
 
     /** Whether opening the store would copy ESP data into it, or fail because it can't do so now. */
@@ -303,17 +287,18 @@ final class LegacyEncryptedPrefsMigration {
         if (!hasKeysets(dataPrefs) || !hasLegacyEntries(dataPrefs)) {
             return;
         }
+        NamespacedConfigSource configSource = new NamespacedConfigSource(context, config.getEffectiveDataPrefsName());
+        boolean isWanted = isWanted(config, dataPrefs, configSource);
         Map<String, LegacyEntry> legacy;
         try {
-            legacy = readOwn(context, config, dataPrefs);
+            // Data that stays away anyway is not worth waiting for on every call.
+            legacy = isWanted ? readOwn(context, config, dataPrefs) : readOnce(context, config, dataPrefs);
         } catch (Exception e) {
             Log.w(TAG, "Could not read the legacy EncryptedSharedPreferences data to delete it", e);
-            NamespacedConfigSource configSource =
-                    new NamespacedConfigSource(context, config.getEffectiveDataPrefsName());
             if (key == null) { // Never bring it back.
                 StoreMigration.commit(configSource.edit()
                         .putBoolean(DELETED_FLAG + config.getSharedPreferencesKeyPrefix(), true));
-            } else if (!(e instanceof KeyLostException) && isWanted(config, dataPrefs, configSource)) {
+            } else if (!(e instanceof KeyLostException) && isWanted) {
                 throw e;
             }
             return;

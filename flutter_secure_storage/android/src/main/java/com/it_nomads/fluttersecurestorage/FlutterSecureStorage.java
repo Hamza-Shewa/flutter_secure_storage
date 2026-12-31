@@ -532,8 +532,9 @@ public class FlutterSecureStorage {
         }
         for (String file : files) {
             String name = file.replaceFirst("\\.xml(\\.bak)?$", "");
-            if (name.equals(config.getEffectiveDataPrefsName())) {
-                continue;
+            if (name.equals(config.getEffectiveDataPrefsName())
+                    || name.split(":")[0].equals(config.getEffectiveKeyStoragePrefsName())) {
+                continue; // This store, or a file with wrapped keys.
             }
             SharedPreferences data = context.getSharedPreferences(name, Context.MODE_PRIVATE);
             NamespacedConfigSource markers = new NamespacedConfigSource(context, name);
@@ -650,7 +651,8 @@ public class FlutterSecureStorage {
         KeyCipherAlgorithm unlocked = hasWrongMarkers ? KeyCipherAlgorithm.AES_GCM_NoPadding : from;
         // Otherwise an older version already changed the markers, or left only a backup.
         boolean isRequested = storageCipherFactory.requiresReEncryption();
-        if (isRequested && !config.shouldMigrateOnAlgorithmChange() && migration.needsNewKey()) {
+        boolean needsNewKey = migration.needsNewKey();
+        if (needsNewKey && !config.shouldMigrateOnAlgorithmChange()) {
             if (!config.shouldDeleteOnFailure()) {
                 throw new Exception("The algorithm of this store changed. Enable migrateOnAlgorithmChange=true "
                         + "to keep its data, or resetOnError=true to delete it.");
@@ -676,7 +678,7 @@ public class FlutterSecureStorage {
             SecurePreferencesCallback<StorageCipher> onTarget = step(callback, cipher -> {
                 migration.complete(contents, cipher);
                 if (!contents.damagedKeys.isEmpty() && !config.shouldDeleteOnFailure()) {
-                    if (!isRequested) {
+                    if (!needsNewKey) {
                         opened(cipher, callback); // The rest is readable. Keep the backup for later.
                         return;
                     }

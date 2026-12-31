@@ -131,15 +131,24 @@ final class StoreMigration {
 
     /**
      * Whether a file without saved options looks like a store of version 9 or 10.0, with any key
-     * prefix. Other plugins have files too, but the values of this one end in a line break.
+     * prefix. Files of other plugins hardly ever hold Base64 with exactly these line breaks.
      */
     static boolean looksLikeOldStore(SharedPreferences data) {
         for (Map.Entry<String, ?> entry : data.getAll().entrySet()) {
-            if (isEntry(entry) && ((String) entry.getValue()).endsWith("\n")) {
+            if (isEntry(entry) && isEncodedLikeAValue((String) entry.getValue())) {
                 return true;
             }
         }
         return false;
+    }
+
+    private static boolean isEncodedLikeAValue(String value) {
+        try {
+            return value.endsWith("\n")
+                    && Base64.encodeToString(Base64.decode(value, Base64.DEFAULT), Base64.DEFAULT).equals(value);
+        } catch (IllegalArgumentException e) {
+            return false;
+        }
     }
 
     private boolean isOwn(String key) {
