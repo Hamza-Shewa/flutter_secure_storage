@@ -346,15 +346,17 @@ public class KeyRecoveryTest {
 
     @Test
     public void unwrapThatReturnsGarbage_isAFailedUnwrap() {
-        store.write(options(), "token", "secret");
+        for (int length : new int[] {5, 0}) {
+            store.write(options(), "token", "secret");
 
-        store.restart();
-        FakeAndroidKeyStore.answerRsaUnwrapOf(wrappedRsaKey(), new byte[5]);
-        assertNull(store.read(options(), "token"));
-        store.write(options(), "token", "new");
+            store.restart();
+            FakeAndroidKeyStore.answerRsaUnwrapOf(wrappedRsaKey(), new byte[length]);
+            assertNull(store.read(options(), "token"));
+            store.write(options(), "token", "new");
 
-        store.restart();
-        assertEquals("new", store.read(options(), "token"));
+            store.restart();
+            assertEquals("new", store.read(options(), "token"));
+        }
     }
 
     // ---- What a failure proves ----
