@@ -46,7 +46,7 @@ class KeyCipherImplementationRSAOAEP implements KeyCipher {
         this.context = context;
         this.config = config;
         keyAlias = keyAlias(context, config);
-        createRSAKeysIfNeeded(context);
+        createRSAKeysIfNeeded();
     }
 
     private static String keyAlias(Context context, FlutterSecureStorageConfig config) {
@@ -118,6 +118,10 @@ class KeyCipherImplementationRSAOAEP implements KeyCipher {
         ks.load(null);
 
         Certificate cert = ks.getCertificate(keyAlias);
+        if (cert == null && isUseless(prefs())) {
+            replaceKeys(prefs());
+            cert = ks.getCertificate(keyAlias);
+        }
         if (cert == null) {
             throw new Exception("No certificate found under alias: " + keyAlias);
         }
@@ -136,22 +140,31 @@ class KeyCipherImplementationRSAOAEP implements KeyCipher {
         return new OAEPParameterSpec("SHA-256", "MGF1", MGF1ParameterSpec.SHA1, PSource.PSpecified.DEFAULT);
     }
 
-    private void createRSAKeysIfNeeded(Context context) throws Exception {
+    private void createRSAKeysIfNeeded() throws Exception {
         // A new key makes the stored data keys useless, so then the old one must really be gone.
         // A missing certificate doesn't mean that: unwrapping works without it.
         boolean inUse = ExistingDataKeys.areStored(context, config);
         Key privateKey = inUse ? KeystoreKeys.find(keyAlias) : KeystoreKeys.open().getKey(keyAlias, null);
-        SharedPreferences prefs = context.getSharedPreferences(
-                config.getEffectiveKeyStoragePrefsName(), Context.MODE_PRIVATE);
-        boolean isUnfinished = prefs.contains(UNFINISHED_KEY);
-        if (privateKey == null || (isUnfinished && !KeystoreKeys.hasCertificate(keyAlias))) {
-            commit(prefs.edit().putBoolean(UNFINISHED_KEY, true));
-            createKeys(context);
-            isUnfinished = true;
+        SharedPreferences prefs = prefs();
+        if (privateKey == null || (prefs.contains(UNFINISHED_KEY) && isUseless(prefs))) {
+            replaceKeys(prefs);
         }
-        if (isUnfinished) {
-            commit(prefs.edit().remove(UNFINISHED_KEY)); // Before the key protects anything.
-        }
+    }
+
+    private void replaceKeys(SharedPreferences prefs) throws Exception {
+        commit(prefs.edit().putBoolean(UNFINISHED_KEY, true));
+        createKeys(context);
+        commit(prefs.edit().remove(UNFINISHED_KEY)); // Before the key protects anything.
+    }
+
+    /** Whether the key can't wrap and no stored data key needs it. False if that isn't proven. */
+    private boolean isUseless(SharedPreferences prefs) throws Exception {
+        return !KeystoreKeys.hasCertificate(keyAlias)
+                && ExistingDataKeys.canSpareOaepKey(context, config, prefs.contains(UNFINISHED_KEY));
+    }
+
+    private SharedPreferences prefs() {
+        return context.getSharedPreferences(config.getEffectiveKeyStoragePrefsName(), Context.MODE_PRIVATE);
     }
 
     private static void commit(SharedPreferences.Editor editor) throws Exception {

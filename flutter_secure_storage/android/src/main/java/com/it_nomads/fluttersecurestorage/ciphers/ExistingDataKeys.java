@@ -273,6 +273,41 @@ public final class ExistingDataKeys implements StorageCipher {
         return false;
     }
 
+    /**
+     * Whether it is proven that no stored data key was wrapped with the OAEP key, although that
+     * key can't be tested because it has no certificate.
+     *
+     * @param isUnfinished whether creating the OAEP key was interrupted, or failed
+     */
+    static boolean canSpareOaepKey(Context context, FlutterSecureStorageConfig config, boolean isUnfinished) {
+        SharedPreferences prefs = prefs(context, config);
+        KeyCipherImplementationRSA18 pkcs1 = new KeyCipherImplementationRSA18(context, config);
+        KeyCipherImplementationRSA18 oaep = new ExistingOaepKey(context, config);
+        for (String name : names(prefs)) {
+            String wrapped = prefs.getString(name, null);
+            boolean belongsToVersion9;
+            try {
+                belongsToVersion9 = unwrap(pkcs1, wrapped) != null;
+            } catch (Exception e) {
+                belongsToVersion9 = false;
+            }
+            if (!belongsToVersion9 && !(isUnfinished && isRejected(oaep, wrapped))) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    /** Whether {@code rsa} ran and found that {@code wrapped} is not for it. */
+    private static boolean isRejected(KeyCipherImplementationRSA18 rsa, String wrapped) {
+        try {
+            rsa.unwrap(Base64.decode(wrapped, Base64.DEFAULT), StorageCipherImplementationGCM.KEY_ALGORITHM);
+            return false;
+        } catch (Exception e) {
+            return StorageCipherFactory.isWrongKey(e);
+        }
+    }
+
     /** Deletes the version 9 data keys and their RSA key. */
     static void deleteVersion9Keys(Context context, FlutterSecureStorageConfig config) throws Exception {
         SharedPreferences.Editor editor = prefs(context, config).edit();

@@ -26,6 +26,11 @@ public final class KeystoreKeys {
         return keyStore;
     }
 
+    /** Whether one lookup finds the key. False can also mean that the Keystore can't be reached. */
+    public static boolean seesKey(String alias) throws Exception {
+        return open().getKey(alias, null) != null;
+    }
+
     /** False once repeated lookups agree that the key under {@code alias} has no certificate. */
     static boolean hasCertificate(String alias) throws Exception {
         for (int lookup = 1; lookup <= LOOKUPS; lookup++) {
