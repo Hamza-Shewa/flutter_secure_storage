@@ -105,12 +105,8 @@ public final class LegacyNamespaceKeyRecovery {
         }
 
         byte[] rewrapped = keyCiphers.forConfig(targetConfig).wrap(aesKey);
-        if (!target.edit()
-                .putString(StorageCipherImplementationGCM.WRAPPED_KEY_PREF,
-                        Base64.encodeToString(rewrapped, Base64.DEFAULT))
-                .commit()) {
-            throw new Exception("Failed to save key material to disk");
-        }
+        SafeCommit.commit(target, target.edit().putString(StorageCipherImplementationGCM.WRAPPED_KEY_PREF,
+                Base64.encodeToString(rewrapped, Base64.DEFAULT)), "Failed to save key material to disk");
         Log.i(TAG, "Moved wrapped key for namespace '" + name + "'");
         return true;
     }

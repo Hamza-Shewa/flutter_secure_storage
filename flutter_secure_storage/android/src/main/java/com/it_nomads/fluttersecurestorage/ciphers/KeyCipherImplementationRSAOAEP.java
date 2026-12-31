@@ -167,10 +167,8 @@ class KeyCipherImplementationRSAOAEP implements KeyCipher {
         return context.getSharedPreferences(config.getEffectiveKeyStoragePrefsName(), Context.MODE_PRIVATE);
     }
 
-    private static void commit(SharedPreferences.Editor editor) throws Exception {
-        if (!editor.commit()) {
-            throw new Exception("Failed to save the state of the Keystore key to disk");
-        }
+    private void commit(SharedPreferences.Editor editor) throws Exception {
+        SafeCommit.commit(prefs(), editor, "Failed to save the state of the Keystore key to disk");
     }
 
     private void setLocale(Locale locale) {

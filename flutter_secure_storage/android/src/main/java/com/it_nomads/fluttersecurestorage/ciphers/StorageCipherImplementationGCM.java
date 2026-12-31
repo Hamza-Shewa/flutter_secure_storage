@@ -53,9 +53,7 @@ public class StorageCipherImplementationGCM implements StorageCipher {
         byte[] encryptedKey = rsaCipher.wrap(secretKey);
         editor.putString(SHARED_PREFERENCES_KEY, Base64.encodeToString(encryptedKey, Base64.DEFAULT));
         // On disk before any data that needs it.
-        if (!editor.commit()) {
-            throw new Exception("Failed to save key material to disk");
-        }
+        SafeCommit.commit(preferences, editor, "Failed to save key material to disk");
     }
 
     /**

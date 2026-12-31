@@ -3,6 +3,8 @@ package com.it_nomads.fluttersecurestorage;
 import android.content.Context;
 import android.content.SharedPreferences;
 
+import com.it_nomads.fluttersecurestorage.ciphers.SafeCommit;
+
 import java.util.Map;
 
 /**
@@ -64,6 +66,11 @@ public class NamespacedConfigSource {
         return namespacedConfig.edit();
     }
     
+    /** Commits an {@link #edit}, or throws and leaves the values as they were. */
+    public void commit(SharedPreferences.Editor editor, String error) throws Exception {
+        SafeCommit.commit(namespacedConfig, editor, error);
+    }
+
     /**
      * Checks if a key exists in either namespaced or legacy config.
      */
