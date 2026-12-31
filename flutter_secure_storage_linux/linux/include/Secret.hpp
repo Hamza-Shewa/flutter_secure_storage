@@ -191,20 +191,29 @@ public:
   }
 
   // Also removes the items older versions left under another schema: they hold
-  // copies of what the caller asked to delete. Locked ones can't be removed,
-  // and the "{}" stored here keeps them from being migrated again.
+  // copies of what the caller asked to delete. Reads no secret, so that an
+  // unreadable item can be deleted too. Throws when anything is left.
   bool deleteKeyring() {
     const bool hasDefaultCollection = warmupKeyring();
-    if (hasDefaultCollection) {
-      std::string text;
-      lookupItem(text);  // Throws when our item is locked in another collection.
-    }
     clearItemsOfAnySchema();
-    if (!hasDefaultCollection &&
-        !searchItems(/*schema=*/nullptr, SECRET_SEARCH_NONE)) {
-      return true;
+    if (hasLockedItem(&the_schema)) {
+      // Storing would create a second item that only hides this one.
+      throw LibsecretError("KeyringLocked", "KeyringLocked");
     }
-    return this->storeToKeyring(nlohmann::json::object());
+    if (hasDefaultCollection) {
+      // Keeps old items that could not be removed from being migrated again.
+      storeToKeyring(nlohmann::json::object());
+    }
+
+    const guint expected = hasDefaultCollection ? 1 : 0;
+    const ItemList left = searchItems(/*schema=*/nullptr, SECRET_SEARCH_ALL);
+    if (g_list_length(left.get()) > expected) {
+      if (hasLockedItem(/*schema=*/nullptr)) {
+        throw LibsecretError("KeyringLocked", "KeyringLocked");
+      }
+      throw LibsecretError("Libsecret error", "Could not delete all items");
+    }
+    return true;
   }
 
   bool storeToKeyring(nlohmann::json value) {
@@ -223,7 +232,12 @@ public:
 
   nlohmann::json readFromKeyring() {
     std::string text;
-    if (warmupKeyring() && lookupItem(text)) {
+    if (!warmupKeyring()) {
+      // With no default collection and no matching item this is a fresh
+      // profile. If data exists elsewhere, fail closed before a write can
+      // create a second default collection and orphan the original item.
+      throwIfItemExists();
+    } else if (lookupItem(text)) {
       return parseStoredData(text);
     }
 
@@ -317,11 +331,27 @@ private:
     return items;
   }
 
-  // Removes every unlocked item with our attributes. Failing here is not
-  // fatal: the caller stores an empty item, which hides whatever is left.
+  bool hasLockedItem(const SecretSchema *schema) {
+    const ItemList items = searchItems(schema, SECRET_SEARCH_ALL);
+    for (GList *l = items.get(); l != nullptr; l = l->next) {
+      if (secret_item_get_locked(SECRET_ITEM(l->data))) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  // Removes every item with our attributes, after asking to unlock the locked
+  // ones. Failing here is not fatal: the caller checks what is left.
   void clearItemsOfAnySchema() {
     if (!canSearchItems()) {
       return;
+    }
+
+    try {
+      searchItems(/*schema=*/nullptr, SECRET_SEARCH_ALL | SECRET_SEARCH_UNLOCK);
+    } catch (const LibsecretError &e) {
+      g_warning("libsecret_error: could not unlock old items: %s", e.what());
     }
 
     g_autoptr(GError) err = nullptr;
@@ -341,9 +371,9 @@ private:
   // see secret_service_search_sync) and pulls forward any match whose
   // xdg:schema isn't already the current one.
   //
-  // Throws when legacy items exist but can't be read. Reporting them as
-  // missing would let the next write create the current item, after which this
-  // never runs again and the old data is lost to the app.
+  // Throws when legacy items exist but can't be read or parsed. Reporting them
+  // as missing would let the next write create the current item, after which
+  // this never runs again and the old data is lost to the app.
   nlohmann::json migrateLegacySchemaData() {
     nlohmann::json current = nlohmann::json::object();
     const ItemList items = searchItems(
@@ -372,21 +402,19 @@ private:
             "Could not load the data stored by an older version");
       }
       const gchar *raw = secret_value_get_text(secret_value);
-      if (raw != nullptr && raw[0] != '\0') {
-        try {
-          nlohmann::json legacy = nlohmann::json::parse(raw);
-          if (legacy.is_object()) {
-            for (auto &entry : legacy.items()) {
-              if (!current.contains(entry.key())) {
-                current[entry.key()] = entry.value();
-              }
-            }
-          }
-        } catch (const nlohmann::json::parse_error &) {
-          // Not our JSON blob; leave it alone.
+      const bool has_text = raw != nullptr;
+      const std::string text = has_text ? raw : "";
+      secret_value_unref(secret_value);
+      if (!has_text) {
+        throw LibsecretError("StorageError",
+                             "The data stored by an older version is not text");
+      }
+      const nlohmann::json legacy = parseStoredData(text);
+      for (const auto &entry : legacy.items()) {
+        if (!current.contains(entry.key())) {
+          current[entry.key()] = entry.value();
         }
       }
-      secret_value_unref(secret_value);
     }
 
     // Legacy items are left in place: this only copies data forward. Only
@@ -433,11 +461,6 @@ private:
       const bool missingDefaultCollection = err == nullptr;
       if (missingDefaultCollection) {
         g_object_unref(service);
-
-        // With no alias and no matching item this is a fresh profile. If data
-        // exists elsewhere, fail closed before a write can create a second
-        // default collection and orphan the original item.
-        throwIfItemExists();
         return false;
       }
       g_object_unref(service);

@@ -408,6 +408,44 @@ TEST_F(SchemaMigrationTest, MalformedDataIsReportedAndNeverOverwritten) {
   EXPECT_TRUE(current_->readFromKeyring().empty());
 }
 
+TEST_F(SchemaMigrationTest, MalformedLegacyDataIsReportedAndNeverHidden) {
+  for (const char* malformed : {"{\"token\":\"s3cret", "[\"s3cret\"]"}) {
+    storeRaw(legacy_->getSchemaName(), kAccount, malformed);
+
+    EXPECT_EQ(errorCodeOf([&] { current_->readFromKeyring(); }),
+              "StorageError");
+    EXPECT_EQ(errorCodeOf([&] { current_->addItem("k", "v"); }),
+              "StorageError");
+    EXPECT_EQ(errorCodeOf([&] { current_->deleteItem("token"); }),
+              "StorageError");
+    EXPECT_EQ(lookupRaw(current_->getSchemaName(), kAccount), "<no item>");
+    EXPECT_EQ(lookupRaw(legacy_->getSchemaName(), kAccount), malformed);
+  }
+
+  current_->deleteKeyring();
+  EXPECT_TRUE(current_->readFromKeyring().empty());
+  EXPECT_EQ(lookupRaw(legacy_->getSchemaName(), kAccount), "<no item>");
+}
+
+TEST_F(SchemaMigrationTest, DeleteKeyringRemovesAnItemThatCannotBeRead) {
+  FHashTable attributes;
+  attributes.insert("account", kAccount);
+  const SecretSchema schema =
+      schemaNamed(current_->getSchemaName(), SECRET_SCHEMA_NONE);
+  // libsecret doesn't return a text for this content type.
+  SecretValue* value = secret_value_new("s3cret", -1, "application/x-fss-test");
+  g_autoptr(GError) error = nullptr;
+  ASSERT_TRUE(secret_service_store_sync(nullptr, &schema,
+                                        attributes.getGHashTable(), nullptr,
+                                        "fss test", value, nullptr, &error));
+  secret_value_unref(value);
+
+  EXPECT_EQ(errorCodeOf([&] { current_->deleteKeyring(); }), "no error");
+
+  EXPECT_EQ(lookupRaw(current_->getSchemaName(), kAccount), "{}");
+  EXPECT_EQ(countItems(kAccount), 1u);
+}
+
 // Items in a locked collection that is not the default one. Locks the default
 // collection and leaves it locked, so it only runs when asked to, on an
 // isolated keyring where no unlock prompt can be answered.
@@ -465,7 +503,7 @@ TEST(LockedCollectionTest, LockedItemsAreReportedAndNeverHidden) {
   EXPECT_EQ(countItems(kCurrentAccount), 1u);
 
   // Locked legacy data can't be removed, but it must stay deleted.
-  upgraded.deleteKeyring();
+  EXPECT_EQ(errorCodeOf([&] { upgraded.deleteKeyring(); }), "KeyringLocked");
   EXPECT_TRUE(upgraded.readFromKeyring().empty());
 
   EXPECT_TRUE(secret_service_set_alias_sync(service, SECRET_COLLECTION_DEFAULT,
