@@ -102,6 +102,72 @@ public class UnprovenLossTest {
     }
 
     @Test
+    public void shortOutage_keepsVersion9Data() throws Exception {
+        for (Map<String, Object> options : new Map[] {options(), biometric()}) {
+            for (int failures = 1; failures <= 15; failures++) {
+                for (boolean hidden : new boolean[] {false, true}) {
+                    if (hidden && failures > 8) {
+                        continue; // For about a second there is no key, which looks like a missing one.
+                    }
+                    String run = options + ", " + failures + (hidden ? " hidden lookups" : " failed unwraps");
+                    store.data().edit().clear().commit();
+                    store.keys().edit().clear().commit();
+                    new NamespacedConfigSource(store.context, StoreHarness.DATA_PREFS).edit().clear().commit();
+                    FakeAndroidKeyStore.loseAllKeys();
+                    Version9.defaults(store).write("token", "secret");
+                    store.restart();
+
+                    if (hidden) {
+                        FakeAndroidKeyStore.hideKeys(failures);
+                    } else {
+                        FakeAndroidKeyStore.failRsaUnwrapWith(BROKEN, failures);
+                    }
+                    store.open(options); // May fail.
+                    FakeAndroidKeyStore.hideKeys(0);
+                    FakeAndroidKeyStore.failRsaUnwrapWith(null, 0);
+
+                    store.restart();
+                    assertEquals(run, "secret", store.read(options, "token"));
+                }
+            }
+        }
+    }
+
+    @Test
+    public void version9KeyThatFailsTwice_isTriedAgain() throws Exception {
+        for (Map<String, Object> options : new Map[] {options(), biometric()}) {
+            tearDown();
+            setUp();
+            store.data().edit().clear().commit();
+            store.keys().edit().clear().commit();
+            new NamespacedConfigSource(store.context, StoreHarness.DATA_PREFS).edit().clear().commit();
+            Version9.defaults(store).write("token", "secret");
+
+            FakeAndroidKeyStore.failRsaUnwrapWith(BROKEN, 2);
+            assertEquals("secret", store.read(options, "token"));
+        }
+    }
+
+    @Test
+    public void version9KeyThatIsRefusedByAWorkingKeystore_isNotLost() throws Exception {
+        Version9.defaults(store).write("token", "secret");
+        Map<String, ?> data = Map.copyOf(store.data().getAll());
+        Map<String, ?> keys = Map.copyOf(store.keys().getAll());
+        byte[] wrapped = Base64.decode(store.keys().getString(Version9.CBC_KEY, null), Base64.DEFAULT);
+
+        FakeAndroidKeyStore.answerRsaUnwrapOf(wrapped, BROKEN);
+        for (Map<String, Object> options : new Map[] {options(), biometric()}) {
+            store.open(options).failure();
+            store.restart();
+            assertEquals(data, store.data().getAll());
+            assertEquals(keys, store.keys().getAll());
+        }
+
+        FakeAndroidKeyStore.answerRsaUnwrapOf(null, null);
+        assertEquals("secret", store.read(biometric(), "token"));
+    }
+
+    @Test
     public void emptyStoreDuringAnOutage_keepsTheMovedKeyOfAnotherStore() throws Exception {
         Map<String, Object> other = biometric("sharedPreferencesName", "Other");
         Version9.defaults(store).write(prefs("Other"), PREFIX, "k", "w");

@@ -66,9 +66,7 @@ public final class BiometricNamespaceKeyRecovery {
                 config.getEffectiveKeyStoragePrefsName(), Context.MODE_PRIVATE);
         SharedPreferences.Editor editor = prefs.edit();
         StorageCipherImplementationAES23.putWrappedAppKey(editor, authenticatedCipher, appKey);
-        if (!editor.commit()) {
-            throw new Exception("Failed to save key material to disk");
-        }
+        SafeCommit.commit(prefs, editor, "Failed to save key material to disk");
     }
 
     /**

@@ -10,7 +10,7 @@
 * **android:** if the new key can't be used after a reset, the call fails with a `PlatformException` whose message starts with `STORAGE_RESET_FAILED`. The data is gone by then.
 * **android:** changed biometric options are applied on the next call, instead of being ignored until the app restarts. Instances with different options on one store migrate it back and forth: give each its own `storageNamespace`. A new namespace is a new, empty store, so existing values are not found any more until you move them. The README has an example.
 * **android:** with `enforceBiometrics: true`, a key is never created with less protection than requested. The error is returned on devices where the prompt was silently skipped before.
-* **android:** keys no longer require an unlocked device (`setUnlockedDeviceRequired`), because some phones refused them after a PIN unlock. Existing biometric keys are replaced the next time they are used, which takes one extra prompt.
+* **android:** keys no longer require an unlocked device (`setUnlockedDeviceRequired`), because some phones refused them after a PIN unlock. Existing biometric keys are replaced the next time they work, which takes one extra prompt. Until then such a key can still fail after a PIN unlock. That returns an error and keeps the data.
 * **android:** older versions of the plugin can't read a biometric key that was replaced. Going back to one deletes that store if `resetOnError` is `true`.
 * **android:** the messages of failed migrations changed. Don't compare message texts.
 * **android:** `AndroidOptions(enforceBiometrics: true)` no longer compiles as a `const`, and otherwise fails an assertion in debug builds. With the default RSA key cipher this option never had an effect, so there was no authentication. Use `AndroidOptions.biometric(enforceBiometrics: true)`.
@@ -18,8 +18,9 @@
 * **android:** a biometric call that is made while the app is in the background returns an error on Android 9 to 11, where Android ignores the prompt. It used to wait forever and block every later call.
 * **android:** a store with `encryptedSharedPreferences` data of version 9 returns an error while that data can't be read, instead of opening empty. Data whose key is lost is still skipped, and `deleteAll()` gives the old data up.
 * **android:** `migrateWithBackup` no longer creates backups, because every migration is now saved in one step. Backups of older versions are still restored.
+* **android:** for native code that uses the `FlutterSecureStorage` class: `delete` and `deleteAll` declare `throws Exception`, and `isBiometricAvailable()` and `isDeviceSecure()` are no longer public.
 * **darwin:** see the changelog of `flutter_secure_storage_darwin`. Among others, a write fails instead of storing a value with less protection than requested.
-* **windows:** see the changelog of `flutter_secure_storage_windows`. Data that can't be decrypted returns an error instead of being treated as an empty store.
+* **windows:** see the changelog of `flutter_secure_storage_windows`. Reading data that can't be decrypted returns an error instead of being treated as an empty store.
 * **linux:** see the changelog of `flutter_secure_storage_linux`. Data that can't be read returns an error instead of `null`.
 * **web:** `read` throws a `PlatformException` with code `decryption_failed` if a value can't be decrypted. `readAll` leaves such values out, and throws if it can't decrypt any.
 
@@ -27,7 +28,7 @@
 ### Bug Fixes
 
 * a listener can unregister itself or others while it is called, without failing the `write`, `delete` or `deleteAll`
-* `FlutterSecureStorage.setMockInitialValues` accepts a `const` map, and `readAll` of the test platform returns a copy
+* `FlutterSecureStorage.setMockInitialValues` copies the map, so it can be `const` and later writes don't change it, and `readAll` of the test platform returns a copy
 * **android:** migrate data of version 9 when upgrading straight to this version, both from the default options and from `encryptedSharedPreferences`
 * **android:** keep all data when a migration is cancelled, fails or is interrupted
 * **android:** finish a migration that version 11.2.0 or older left unfinished, instead of deleting the data that was already converted
@@ -37,7 +38,7 @@
 * **android:** replace an RSA key whose creation was interrupted, which could block a store before Android 12
 * **android:** recognise a corrupted key on every Android version
 * **android:** `deleteAll()` gets a store working again whose key keeps failing, also with `resetOnError: false`
-* **android:** `write` returns an error if the value could not be saved to disk
+* **android:** `write` returns an error if the value could not be saved to disk, and a new key that could not be saved is never used
 * **android:** a store with invalid options only fails its own calls, instead of every later call
 * **android:** Flutter engines in the same process, such as a background message handler, no longer replace each other's key when they use a store for the first time
 * **android:** end the endless reset loop when a new key fails too

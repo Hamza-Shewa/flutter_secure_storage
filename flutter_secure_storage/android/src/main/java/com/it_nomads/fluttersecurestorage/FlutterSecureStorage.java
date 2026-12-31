@@ -307,7 +307,7 @@ public class FlutterSecureStorage {
         if (unsaved || storageCipherFactory.requiresReEncryption()) {
             SharedPreferences.Editor markers = configSource.edit();
             storageCipherFactory.storeCurrentAlgorithms(markers);
-            StoreMigration.commit(markers);
+            configSource.commit(markers, "Failed to save the algorithm markers to disk");
         }
     }
 
@@ -554,6 +554,9 @@ public class FlutterSecureStorage {
 
     /** Deletes the lost key and this store's data, which nothing can decrypt any more. */
     private void startOver(KeyCipherAlgorithm lostAlgorithm, Exception reason) throws Exception {
+        if (!ownKeys().isEmpty() && worksAgain(lostAlgorithm)) {
+            throw new Exception("The key of this store could not be used for a moment, nothing was changed", reason);
+        }
         Log.w(TAG, "The key of this store is lost, so its data can't be decrypted. Starting over empty.", reason);
         discardEntries(ownKeys());
         if (!isBiometric(lostAlgorithm) && !StoreMigration.hasEntries(preferences)
@@ -562,6 +565,16 @@ public class FlutterSecureStorage {
             StorageCipherFactory.deleteKeyMaterial(context, config, KeyCipherAlgorithm.RSA_ECB_PKCS1Padding);
         }
         StorageCipherFactory.deleteKeyMaterial(context, config, lostAlgorithm);
+    }
+
+    /** Whether a key that was taken for lost can be used after all. A biometric one can't be tried without a prompt. */
+    private boolean worksAgain(KeyCipherAlgorithm algorithm) {
+        if (isBiometric(algorithm)) {
+            return false;
+        }
+        ExistingDataKeys keys = algorithm == KeyCipherAlgorithm.RSA_ECB_PKCS1Padding
+                ? ExistingDataKeys.load(context, config) : ExistingDataKeys.loadCurrent(context, config);
+        return !keys.isEmpty();
     }
 
     /** Deletes entries that a working key can't decrypt, or throws {@code reason} if resetOnError is off. */

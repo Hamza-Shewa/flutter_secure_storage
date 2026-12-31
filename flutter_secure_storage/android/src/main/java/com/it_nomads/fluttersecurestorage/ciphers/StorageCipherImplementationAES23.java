@@ -60,9 +60,7 @@ public class StorageCipherImplementationAES23 implements StorageCipher {
         SharedPreferences.Editor editor = preferences.edit();
         putWrappedAppKey(editor, cipher, appKey);
         // On disk before any data that needs it.
-        if (!editor.commit()) {
-            throw new Exception("Failed to save key material to disk");
-        }
+        SafeCommit.commit(preferences, editor, "Failed to save key material to disk");
 
         return secretKey;
     }

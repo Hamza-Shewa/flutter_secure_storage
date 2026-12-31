@@ -153,17 +153,31 @@ public final class ExistingDataKeys implements StorageCipher {
         Exception error = null;
         for (int attempt = 0; attempt < 2; attempt++) { // Some Keystores fail once and then work.
             try {
-                Key key = rsa.unwrap(bytes, StorageCipherImplementationGCM.KEY_ALGORITHM);
-                byte[] encoded = key.getEncoded();
-                return encoded != null && encoded.length == DATA_KEY_SIZE ? key : null;
+                return dataKey(rsa, bytes);
             } catch (Exception e) {
                 error = e;
             }
         }
         if (rsa.works()) {
-            return null;
+            // The failures so far may be from before it worked again.
+            try {
+                return dataKey(rsa, bytes);
+            } catch (Exception e) {
+                if (StorageCipherFactory.isWrongKey(e)) {
+                    return null;
+                }
+                error = e;
+            }
         }
         throw StorageCipherFactory.explain(error, false);
+    }
+
+    /** Null if {@code rsa} unwraps {@code wrapped} to something else, which some devices do with a wrong key. */
+    @Nullable
+    private static Key dataKey(KeyCipherImplementationRSA18 rsa, byte[] wrapped) throws Exception {
+        Key key = rsa.unwrap(wrapped, StorageCipherImplementationGCM.KEY_ALGORITHM);
+        byte[] encoded = key.getEncoded();
+        return encoded != null && encoded.length == DATA_KEY_SIZE ? key : null;
     }
 
     private static SharedPreferences prefs(Context context, FlutterSecureStorageConfig config) {
@@ -224,8 +238,8 @@ public final class ExistingDataKeys implements StorageCipher {
             }
             editor.putString(name, Base64.encodeToString(wrapped, Base64.DEFAULT));
         }
-        if (oaep != null && !editor.commit()) {
-            throw new Exception("Failed to save key material to disk");
+        if (oaep != null) {
+            SafeCommit.commit(prefs, editor, "Failed to save key material to disk");
         }
         if (failure != null) {
             throw failure;
@@ -310,13 +324,12 @@ public final class ExistingDataKeys implements StorageCipher {
 
     /** Deletes the version 9 data keys and their RSA key. */
     static void deleteVersion9Keys(Context context, FlutterSecureStorageConfig config) throws Exception {
-        SharedPreferences.Editor editor = prefs(context, config).edit();
+        SharedPreferences prefs = prefs(context, config);
+        SharedPreferences.Editor editor = prefs.edit();
         for (String name : new String[] {CBC_KEY, LEGACY_V9_KEY}) {
             editor.remove(name).remove(name + BACKUP_SUFFIX);
         }
-        if (!editor.commit()) {
-            throw new Exception("Failed to delete key material from disk");
-        }
+        SafeCommit.commit(prefs, editor, "Failed to delete key material from disk");
         try {
             new KeyCipherImplementationRSA18(context, config).deleteKey();
         } catch (Exception e) {

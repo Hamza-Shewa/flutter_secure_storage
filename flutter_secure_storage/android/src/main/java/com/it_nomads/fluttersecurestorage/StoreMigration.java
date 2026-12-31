@@ -10,6 +10,7 @@ import androidx.annotation.Nullable;
 import com.it_nomads.fluttersecurestorage.ciphers.ExistingDataKeys;
 import com.it_nomads.fluttersecurestorage.ciphers.KeyCipherAlgorithm;
 import com.it_nomads.fluttersecurestorage.ciphers.KeyCipherImplementationAES23;
+import com.it_nomads.fluttersecurestorage.ciphers.SafeCommit;
 import com.it_nomads.fluttersecurestorage.ciphers.StorageCipher;
 import com.it_nomads.fluttersecurestorage.ciphers.StorageCipherFactory;
 
@@ -100,7 +101,7 @@ final class StoreMigration {
         String[] algorithms = savedAlgorithms(data, configSource);
         SharedPreferences.Editor markers = configSource.edit();
         StorageCipherFactory.storeAlgorithms(markers, algorithms[0], algorithms[1]);
-        commit(markers);
+        configSource.commit(markers, "Failed to save the algorithm markers to disk");
         commit(data.edit().remove(JOURNAL_KEY));
     }
 
@@ -432,7 +433,7 @@ final class StoreMigration {
                 editor.putString(original, (String) entry.getValue());
             }
         }
-        commit(editor);
+        SafeCommit.commit(keys, editor, "Failed to save key material to disk");
     }
 
     /** Removes what is left of a backup once the data file holds no copies any more. */
@@ -451,7 +452,7 @@ final class StoreMigration {
                 editor.remove(entry.getKey());
             }
         }
-        commit(editor);
+        SafeCommit.commit(keys, editor, "Failed to delete key material from disk");
         MigrationBackup.deleteMigratedMarkers(configSource, config.getSharedPreferencesKeyPrefix() + "_");
         MigrationBackup.clearBackupStatus(configSource);
     }

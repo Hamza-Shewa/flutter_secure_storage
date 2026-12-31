@@ -168,9 +168,7 @@ public class StorageCipherFactory {
         }
         SharedPreferences.Editor editor = configSource.edit();
         storeAlgorithms(editor, markers[0], markers[1]);
-        if (!editor.commit()) {
-            throw new Exception("Failed to save the algorithm markers to disk");
-        }
+        configSource.commit(editor, "Failed to save the algorithm markers to disk");
     }
 
     public void storeCurrentAlgorithms(SharedPreferences.Editor editor) {
@@ -282,13 +280,12 @@ public class StorageCipherFactory {
             ExistingDataKeys.deleteVersion9Keys(context, config);
             return;
         }
-        SharedPreferences.Editor editor = keyPrefs(context, config).edit().remove(wrappedKeyPref(algorithm));
+        SharedPreferences prefs = keyPrefs(context, config);
+        SharedPreferences.Editor editor = prefs.edit().remove(wrappedKeyPref(algorithm));
         if (algorithm == KeyCipherAlgorithm.RSA_ECB_OAEPwithSHA_256andMGF1Padding) {
             ExistingDataKeys.keepReplacedKey(context, config, editor);
         }
-        if (!editor.commit()) {
-            throw new Exception("Failed to delete key material from disk");
-        }
+        SafeCommit.commit(prefs, editor, "Failed to delete key material from disk");
         try {
             if (algorithm == KeyCipherAlgorithm.AES_GCM_NoPadding) {
                 new KeyCipherImplementationAES23(context, config).deleteKey();
