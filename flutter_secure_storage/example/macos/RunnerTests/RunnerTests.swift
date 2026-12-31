@@ -121,7 +121,9 @@ class RunnerTests: XCTestCase {
 /// - adding an existing item gives `errSecDuplicateItem`;
 /// - a query without access group matches every group, and an item added without one gets the default;
 /// - on macOS, a query without `kSecUseDataProtectionKeychain` covers the file keychain as well, which
-///   knows no groups or accessibility, and can't return the data of all matches at once.
+///   knows no groups or accessibility, and can't return the data of all matches at once;
+/// - a delete removes one match from the file keychain, or every match with `kSecMatchLimitAll`. Its
+///   error is hidden when the same call deletes something from the other keychain.
 private final class FakeKeychain: KeychainClient {
     struct Item {
         var account: String
@@ -134,6 +136,8 @@ private final class FakeKeychain: KeychainClient {
         var isInvisible: Bool?
         var data: Data
         var isInFileKeychain = false
+        /// The file keychain finds such an item, but only its owner can delete it.
+        var isOwnedByAnotherApp = false
 
         init(_ account: String, _ data: Data, group: String = FakeKeychain.defaultGroup, synchronizable: Bool = false,
              accessible: CFString? = kSecAttrAccessibleWhenUnlocked, accessControl: SecAccessControl? = nil) {
@@ -155,6 +159,7 @@ private final class FakeKeychain: KeychainClient {
 
     static let service = "service"
     static let defaultGroup = "TEAM.app"
+    static let invalidOwnerEdit: OSStatus = -25244 // errSecInvalidOwnerEdit
 
     var items: [Item] = []
     var keys: [Key] = []
@@ -167,6 +172,8 @@ private final class FakeKeychain: KeychainClient {
     /// Nil as on iOS. Tests for macOS set it.
     var legacyAccessGroup: String?
     var createKeyError: OSSecError?
+    /// False makes a delete in the file keychain ignore `kSecMatchLimitAll`.
+    var supportsDeletingAll = true
 
     /// Return a status to make a matching call fail before it changes anything.
     var failCopy: ([CFString: Any]) -> OSStatus? = { _ in nil }
@@ -252,9 +259,16 @@ private final class FakeKeychain: KeychainClient {
             keys.removeAll { matches($0, query) }
             return keys.count == count ? errSecItemNotFound : errSecSuccess
         }
-        let count = items.count
-        items.removeAll { matches($0, query) }
-        return items.count == count ? errSecItemNotFound : errSecSuccess
+        let found = items.indices.filter { matches(items[$0], query) }
+        let others = found.filter { !items[$0].isInFileKeychain }
+        var inFile = found.filter { items[$0].isInFileKeychain }
+        if !wantsAll(query) || !supportsDeletingAll { inFile = Array(inFile.prefix(1)) }
+        let deletable = inFile.filter { !items[$0].isOwnedByAnotherApp }
+
+        for index in (others + deletable).sorted(by: >) { items.remove(at: index) }
+        if !others.isEmpty { return errSecSuccess }
+        if inFile.isEmpty { return errSecItemNotFound }
+        return deletable.count == inFile.count ? errSecSuccess : FakeKeychain.invalidOwnerEdit
     }
 
     func createKey(_ attributes: [CFString: Any]) throws -> SecKey {
@@ -838,6 +852,48 @@ class KeychainStorageTests: XCTestCase {
         XCTAssertTrue(response.message?.contains("'b'") ?? false, response.message ?? "no message")
     }
 
+    func testDeleteAllEmptiesTheFileKeychain() {
+        for supportsDeletingAll in [true, false] {
+            keychain.supportsDeletingAll = supportsDeletingAll
+            for key in ["a", "b", "c"] { assertStored(params(key, dataProtection: false), key) }
+            XCTAssertEqual(keychain.items.filter { $0.isInFileKeychain }.count, 3)
+
+            XCTAssertEqual(storage.deleteAll(params: params(nil, dataProtection: false)).status, errSecSuccess)
+
+            XCTAssertEqual(keychain.items.map { $0.account }, [])
+        }
+    }
+
+    func testDeleteFromTheFileKeychainKeepsOtherKeys() {
+        for key in ["a", "b", "c"] { assertStored(params(key, dataProtection: false), key) }
+
+        XCTAssertEqual(storage.delete(params: params("b", dataProtection: false)).status, errSecSuccess)
+
+        XCTAssertEqual(keychain.items.map { $0.account }, ["a", "c"])
+    }
+
+    func testDeleteAllReportsAnItemThatStaysInTheFileKeychain() {
+        for key in ["a", "b", "c"] { assertStored(params(key, dataProtection: false), key) }
+        keychain.items[0].isOwnedByAnotherApp = true
+        // Deleting this one makes the first call succeed.
+        keychain.items.append(.init("d", Data("d".utf8)))
+
+        let response = storage.deleteAll(params: params(nil, dataProtection: false))
+
+        XCTAssertEqual(response.status, FakeKeychain.invalidOwnerEdit)
+        XCTAssertEqual(keychain.items.map { $0.account }, ["a"])
+    }
+
+    func testDeleteAllEndsWhenTheFileKeychainKeepsAnItemWithoutAnError() {
+        assertStored(params(dataProtection: false), "value")
+        keychain.failDelete = { _ in errSecSuccess }
+
+        let response = storage.deleteAll(params: params(nil, dataProtection: false))
+
+        XCTAssertEqual(response.status, errSecParam)
+        XCTAssertEqual(response.message, "Not all items could be deleted.")
+    }
+
     func testMissingKeyWithoutKeychainEntitlementIsNotAnError() throws {
         // An access control query always targets the data protection keychain, which fails without
         // the entitlement that `usesDataProtectionKeychain: false` lets an app omit.
@@ -1161,6 +1217,36 @@ class KeychainStorageTests: XCTestCase {
         assertReads(params("a", enclave: true, group: "TEAM.a"), nil)
         assertReads(params("b", enclave: true, group: "TEAM.b"), "b")
         assertReads(params("none", enclave: true), "none")
+    }
+
+    func testDeleteWithEnclaveReportsAnICloudCopy() throws {
+        for deleteAll in [false, true] {
+            keychain.items = [.init("key", Data("cloud".utf8), synchronizable: true)]
+            try storeInOldEnclaveFormat("local")
+            assertReads(params(enclave: true), "local")
+
+            let response = deleteAll
+                ? storage.deleteAll(params: params(nil, enclave: true))
+                : storage.delete(params: params(enclave: true))
+
+            XCTAssertEqual(response.status, errSecParam)
+            XCTAssertTrue(response.message?.contains("iCloud") ?? false, response.message ?? "no message")
+            // Only the copy that would also disappear from other devices stays.
+            XCTAssertEqual(keychain.items.map { $0.synchronizable }, [true])
+        }
+
+        // The way out that the message names.
+        XCTAssertEqual(storage.delete(params: params()).status, errSecSuccess)
+        XCTAssertTrue(keychain.items.isEmpty)
+    }
+
+    func testDeleteWithEnclaveIgnoresTheICloudCopyOfAnotherKey() {
+        keychain.items = [.init("other", Data("cloud".utf8), synchronizable: true)]
+        assertStored(params(enclave: true), "local")
+
+        XCTAssertEqual(storage.delete(params: params(enclave: true)).status, errSecSuccess)
+
+        XCTAssertEqual(keychain.items.map { $0.account }, ["other"])
     }
 
     func testGroupedItemIsReadableWithoutNamingTheGroup() {

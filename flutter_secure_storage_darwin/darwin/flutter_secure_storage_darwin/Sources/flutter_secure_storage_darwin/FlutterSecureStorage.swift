@@ -945,6 +945,7 @@ class FlutterSecureStorage {
             // If Secure Enclave flow is used, also remove the wrapped AES key of older versions.
             if usesSecureEnclave(params) {
                 try performDelete(account: wrappedKeyName(for: account), params: params)
+                try checkNoSyncedCopy(account: account, params: params)
             }
             return nil
         }
@@ -959,14 +960,18 @@ class FlutterSecureStorage {
             // stays behind is harmless and is used again by the next write.
             if usesSecureEnclave(params) {
                 _ = keychain.delete(enclaveKeyQuery(service: params.service, accessGroup: accessGroup(params)))
+                try checkNoSyncedCopy(account: nil, params: params)
             }
             return nil
         }
     }
 
     /// Deletes one account, or every account when nil, in both synchronizable states and whatever
-    /// protection the items were stored with.
+    /// protection the items were stored with. With the Secure Enclave, only local items.
     private func performDelete(account: String?, params: KeychainQueryParameters) throws {
+        if usesFileKeychain(params) {
+            return try deleteFromFileKeychain(identityQuery(account: account, synchronizable: false, params: params))
+        }
         let statuses = searchScopes(params).flatMap { scope in
             synchronizableStates(scope).map { synchronizable in
                 keychain.delete(identityQuery(account: account, synchronizable: synchronizable, params: scope))
@@ -976,6 +981,35 @@ class FlutterSecureStorage {
         // it would still be found afterwards.
         if let status = statuses.first(where: { $0 != errSecSuccess && $0 != errSecItemNotFound }) {
             throw OSSecError(status: status)
+        }
+    }
+
+    /// Deletes every match from the file keychain, which only deletes the first one by default.
+    ///
+    /// Repeated until nothing is found, because success does not prove that: the query also covers
+    /// the data protection keychain, whose success hides an error of the file keychain. The number
+    /// of calls is limited in case an item stays without an error.
+    private func deleteFromFileKeychain(_ identity: [CFString: Any]) throws {
+        var query = identity
+        query[kSecMatchLimit] = kSecMatchLimitAll
+        for _ in 0..<1000 {
+            let status = keychain.delete(query)
+            if status == errSecItemNotFound { return }
+            guard status == errSecSuccess else { throw OSSecError(status: status) }
+        }
+        throw OSSecError(status: errSecParam, message: "Not all items could be deleted.")
+    }
+
+    /// Fails when an iCloud copy remains after a delete with the Secure Enclave, which ignores
+    /// synchronizable items. Such a copy is from before the option was used, or belongs to a storage
+    /// that syncs. It is not deleted, because that would remove it from all devices of the user.
+    private func checkNoSyncedCopy(account: String?, params: KeychainQueryParameters) throws {
+        if usesFileKeychain(params) { return }
+        for scope in searchScopes(params) {
+            let status = keychain.copyMatching(identityQuery(account: account, synchronizable: true, params: scope)).status
+            if status == errSecItemNotFound { continue }
+            guard status == errSecSuccess else { throw OSSecError(status: status) }
+            throw OSSecError(status: errSecParam, message: "The local data was deleted, but an iCloud copy remains. To delete it from all devices, call delete or deleteAll with useSecureEnclave: false.")
         }
     }
 

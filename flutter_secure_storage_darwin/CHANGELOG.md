@@ -10,9 +10,11 @@
 * **darwin:** `AccessControlFlag.watch` is no longer silently ignored. It is applied on iOS 18 and macOS 10.15 or newer. On older versions it is an error, unless `or` joins it with another constraint, as in `[biometryAny, or, watch]`. Then only the other constraint applies.
 * **darwin:** `groupId` is now used on macOS when the data protection keychain is on. Items that were written while it was ignored are in the app's default access group. They are still found with `groupId`, and move to that group when they are written. The app needs the group in its macOS `keychain-access-groups` entitlement, otherwise every call fails with `errSecMissingEntitlement`.
 * **darwin:** reading a Secure Enclave value that cannot be decrypted returns an error instead of `null`. Values stored without the Secure Enclave can be read with `useSecureEnclave: true`, which used to return `null`.
-* **darwin:** `readAll` returns an error when a part of the items cannot be read, for example because the device is locked, instead of leaving them out. Only Secure Enclave values that can never be decrypted again, such as after a restore on another device, are still left out. `read` returns an error for those.
+* **darwin:** `readAll` returns an error when a part of the items cannot be read, for example because the device is locked, instead of leaving them out. Secure Enclave values that can never be decrypted again, such as after a restore on another device, are still left out. `read` returns an error for those. Without `useSecureEnclave`, `readAll` also still leaves out all values that were stored with that option, and values that are not UTF-8 text.
 * **darwin:** overwriting an item that is protected by `accessControlFlags` or `useSecureEnclave` can now show the authentication prompt. The item is updated in place, while it used to be deleted and added again. If the prompt is cancelled, the write fails and the old value stays.
-* **darwin:** authentication is no longer skipped when the device was unlocked in the last 30 seconds. One call still prompts once for all the items it needs.
+* **darwin:** authentication is no longer skipped when the device was unlocked in the last 30 seconds. With `useSecureEnclave`, the keychain queries of one call still share one authentication. With only `accessControlFlags` they don't, so one call can prompt more than once.
+* **darwin:** `delete` and `deleteAll` with `useSecureEnclave: true` return an error when an iCloud copy remains, for example from before that option was used. They used to report success. The local data is deleted, but the iCloud copy is kept, because deleting it removes it from all devices. To delete it too, call them with `useSecureEnclave: false`.
+* **darwin:** on macOS with `usesDataProtectionKeychain: false`, `deleteAll` returns an error when an item could not be deleted, for example because another app with the same `accountName` stored it.
 
 
 ### Bug Fixes
@@ -23,6 +25,7 @@
 * **darwin:** keep the iCloud copy of an item when writing with `synchronizable: false`
 * **darwin:** keep the Secure Enclave key of other access groups on `deleteAll`, and never create a new key while reading
 * **darwin:** read a value with `useSecureEnclave: true` that an older version first stored with and then without that option
+* **darwin:** `deleteAll` deletes all items on macOS with `usesDataProtectionKeychain: false`. That keychain deletes only one item per call by default, so the others stayed behind while `deleteAll` reported success
 * **darwin:** `delete` and `deleteAll` return an error when a local or iCloud copy could not be deleted, instead of success when only one of them was
 * **darwin:** apply `isInvisible` and `isNegative`, which were ignored
 * **darwin:** find items after `label`, `description` or `comment` changes
