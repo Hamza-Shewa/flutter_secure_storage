@@ -464,8 +464,9 @@ class DpapiJsonFileMapStorage extends MapStorage {
         }
       });
     } on FormatException catch (e) {
-      debugPrint('Failed to decrypt data: $e File: ${file.path}');
-      rethrow;
+      // Don't rethrow: its source is the decrypted data, already freed here.
+      debugPrint('Failed to decode data. File: ${file.path}');
+      throw FormatException('Data is not valid UTF-8.', null, e.offset);
     } on WindowsException catch (e) {
       debugPrint('Failed to decrypt data: $e File: ${file.path}');
       rethrow;

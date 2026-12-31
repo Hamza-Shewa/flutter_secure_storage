@@ -205,6 +205,33 @@ TEST_F(FlutterSecureStorageWindowsPluginTest, DamagedFileIsAnError) {
   }
 }
 
+// Returns "<code>|<message>", or "no error".
+static std::string ErrorOf(FlutterSecureStorageWindowsPlugin& plugin,
+                           const std::string& method, EncodableMap args) {
+  std::string error = "no error";
+  plugin.HandleMethodCall(
+      MethodCall(method, std::make_unique<EncodableValue>(std::move(args))),
+      std::make_unique<MethodResultFunctions<>>(
+          /*on_success=*/nullptr,
+          [&error](const std::string& code, const std::string& message,
+                   const EncodableValue*) { error = code + "|" + message; },
+          /*on_not_implemented=*/nullptr));
+  return error;
+}
+
+TEST_F(FlutterSecureStorageWindowsPluginTest, ErrorsHaveTheirMessage) {
+  ASSERT_TRUE(Write(plugin_, "k", "v"));
+  std::ofstream(FilePath(kWidePrefix + L"k.secure"),
+                std::ios::binary | std::ios::trunc) << "short";
+  EXPECT_EQ(ErrorOf(plugin_, "read", {{EncodableValue("key"), EncodableValue("k")}}),
+            "Exception encountered|read: File is too small");
+  EXPECT_EQ(ErrorOf(plugin_, "readAll", {}),
+            "Exception encountered|readAll: File is too small");
+  EXPECT_EQ(ErrorOf(plugin_, "write", {{EncodableValue("key"), EncodableValue("a?b")},
+                                       {EncodableValue("value"), EncodableValue("v")}}),
+            "Exception encountered|write: Failed to open output stream");
+}
+
 TEST_F(FlutterSecureStorageWindowsPluginTest, LostEncryptionKeyIsAnError) {
   ASSERT_TRUE(Write(plugin_, "k", "v"));
   ASSERT_TRUE(CredDeleteW((L"key_" + kWidePrefix).c_str(), CRED_TYPE_GENERIC, 0));

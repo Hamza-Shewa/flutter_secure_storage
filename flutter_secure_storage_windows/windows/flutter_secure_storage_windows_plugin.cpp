@@ -25,13 +25,24 @@
 #include <string>
 #include <vector>
 #include <regex>
-#include <stdexcept>
+#include <exception>
 
 #pragma comment(lib, "version.lib")
 #pragma comment(lib, "bcrypt.lib")
 
 namespace flutter_secure_storage_windows
 {
+
+  // With _HAS_EXCEPTIONS=0, as Flutter sets it, std::runtime_error only points to its message and doesn't copy it.
+  class StorageError : public std::exception
+  {
+   public:
+    explicit StorageError(std::string message) : message_(std::move(message)) {}
+    const char* what() const noexcept override { return message_.c_str(); }
+
+   private:
+    std::string message_;
+  };
 
   const std::string ELEMENT_PREFERENCES_KEY_PREFIX = SECURE_STORAGE_KEY_PREFIX;
   const int ELEMENT_PREFERENCES_KEY_PREFIX_LENGTH = (sizeof SECURE_STORAGE_KEY_PREFIX) - 1;
@@ -590,7 +601,7 @@ namespace flutter_secure_storage_windows
       if (ciphertext) {
           HeapFree(GetProcessHeap(), 0, ciphertext);
       }
-      throw std::runtime_error(error);
+      throw StorageError(error);
   }
 
   std::optional<std::string> FlutterSecureStorageWindowsPlugin::Read(const std::string &key)
@@ -770,7 +781,7 @@ namespace flutter_secure_storage_windows
           HeapFree(GetProcessHeap(), 0, authInfo.pbTag);
       }
       if (!error.empty()) {
-          throw std::runtime_error(error);
+          throw StorageError(error);
       }
       return returnVal;
   }
