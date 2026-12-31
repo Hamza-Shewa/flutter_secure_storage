@@ -97,6 +97,7 @@ public final class FakeAndroidKeyStore {
     private static boolean strongBoxFails;
     private static int hiddenLookups;
     private static int hiddenCertificates;
+    private static boolean rsaGenerationIsKilled;
     private static byte[] scriptedBlob;
     private static Object scriptedUnwrap;
 
@@ -116,6 +117,7 @@ public final class FakeAndroidKeyStore {
         strongBoxFails = false;
         hiddenLookups = 0;
         hiddenCertificates = 0;
+        rsaGenerationIsKilled = false;
         scriptedBlob = null;
         scriptedUnwrap = null;
         Security.removeProvider("AndroidKeyStore");
@@ -196,6 +198,11 @@ public final class FakeAndroidKeyStore {
     /** The next {@code times} certificate lookups say there is none, as AOSP does on any error. */
     public static void hideCertificates(int times) {
         hiddenCertificates = times;
+    }
+
+    /** While true, creating an RSA key leaves one without a certificate, as a kill does before Android 12. */
+    public static void killRsaGeneration(boolean kill) {
+        rsaGenerationIsKilled = kill;
     }
 
     /** Unwrapping {@code wrapped} ends with {@code result}: an InvalidKeyException or raw key bytes. */
@@ -394,6 +401,10 @@ public final class FakeAndroidKeyStore {
                 entry.certificate = new PublicKeyCertificate(pair.getPublic());
                 entry.spec = spec;
                 ENTRIES.put(spec.getKeystoreAlias(), entry);
+                if (rsaGenerationIsKilled) {
+                    entry.certificate = null;
+                    throw new IllegalStateException("The process was killed");
+                }
                 return pair;
             } catch (NoSuchAlgorithmException e) {
                 throw new AssertionError(e);

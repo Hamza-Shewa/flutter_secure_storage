@@ -252,4 +252,52 @@ public class InterruptedMigrationTest {
         assertEquals("ok", status.get("state"));
         assertEquals(1, status.get("entryCount"));
     }
+
+    // ---- Killed while Android creates the RSA key ----
+
+    @Test
+    public void killedWhileCreatingTheRsaKey_version9DataIsStillReadable() throws Exception {
+        for (Map<String, Object> options : new Map[] {options(), biometric()}) {
+            Version9.defaults(store).write("token", "secret");
+            FakeAndroidKeyStore.killRsaGeneration(true);
+            store.open(options).failure();
+            FakeAndroidKeyStore.killRsaGeneration(false);
+
+            store.restart();
+            assertEquals("secret", store.read(options, "token"));
+            store.write(options, "other", "1");
+            store.restart();
+            assertEquals("secret", store.read(options, "token"));
+            store.close();
+            store = new StoreHarness();
+        }
+    }
+
+    @Test
+    public void killedWhileReplacingALostRsaKey_startsOver() {
+        store.write(options(), "token", "secret");
+        store.restart();
+        FakeAndroidKeyStore.loseAllKeys(); // The files were restored on another phone.
+        FakeAndroidKeyStore.killRsaGeneration(true);
+        store.open(options()).failure();
+        FakeAndroidKeyStore.killRsaGeneration(false);
+
+        store.restart();
+        assertNull(store.read(options(), "token"));
+        store.write(options(), "token", "new");
+        store.restart();
+        assertEquals("new", store.read(options(), "token"));
+    }
+
+    @Test
+    public void certificateHiddenRightAfterCreatingTheKey_doesNotReplaceIt() {
+        store.write(options(), "token", "secret");
+        store.restart();
+        FakeAndroidKeyStore.hideCertificates(100);
+        store.read(options(), "token");
+
+        FakeAndroidKeyStore.hideCertificates(0);
+        store.restart();
+        assertEquals("secret", store.read(options(), "token"));
+    }
 }
