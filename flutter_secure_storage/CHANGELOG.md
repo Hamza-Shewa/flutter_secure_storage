@@ -34,6 +34,7 @@
 * **android:** find the biometric key of a store that switched from `storageNamespace` to `sharedPreferencesName`, also when another store has a key there
 * **android:** losing the key of one store no longer deletes the key of another
 * **android:** keep the data when the Keystore or the biometric hardware is unavailable for a moment, or a key has no certificate
+* **android:** replace an RSA key whose creation was interrupted, which could block a store before Android 12
 * **android:** recognise a corrupted key on every Android version
 * **android:** `deleteAll()` gets a store working again whose key keeps failing, also with `resetOnError: false`
 * **android:** `write` returns an error if the value could not be saved to disk

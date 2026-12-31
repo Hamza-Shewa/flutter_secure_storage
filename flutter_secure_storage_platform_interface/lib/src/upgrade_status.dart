@@ -31,8 +31,8 @@ enum SecureStorageUpgradeReason {
   missingAlgorithmMarkers,
 
   /// Still in the EncryptedSharedPreferences (Jetpack Security / Tink) store,
-  /// whose backend v11 removed. With [SecureStorageUpgradeState.ok] it is copied
-  /// on the next access.
+  /// whose backend v11 removed. With [SecureStorageUpgradeState.ok] it is
+  /// copied on the next access.
   legacyBackendPresent,
 
   /// The key needed to decrypt the data is gone.
@@ -106,8 +106,9 @@ class SecureStorageUpgradeStatus {
   /// Whether the next read or write will delete data. True when
   /// [state] is [SecureStorageUpgradeState.legacyDataUnreadable] and
   /// `resetOnError` is enabled (the default); when false the data stays on disk
-  /// and the next access fails. Also true in any other [state] when the algorithm
-  /// changed, `migrateOnAlgorithmChange` is off and `resetOnError` is on.
+  /// and the next access fails. Also true in any other [state] when the
+  /// algorithm changed, `migrateOnAlgorithmChange` is off and `resetOnError` is
+  /// on.
   final bool willDiscardOnNextAccess;
 
   /// A human-readable explanation for a log line, if the platform gave one. Not
