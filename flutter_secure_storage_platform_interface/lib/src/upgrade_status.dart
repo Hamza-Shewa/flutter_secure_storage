@@ -6,7 +6,8 @@ enum SecureStorageUpgradeState {
   /// has nothing to report.
   ok,
 
-  /// Data is present that this plugin version cannot decrypt. Not touched yet;
+  /// Data is present that this plugin version cannot decrypt. That can be
+  /// temporary, if the system can't use the key right now. Not touched yet;
   /// see [SecureStorageUpgradeStatus.willDiscardOnNextAccess].
   legacyDataUnreadable,
 
@@ -104,11 +105,11 @@ class SecureStorageUpgradeStatus {
   final int entryCount;
 
   /// Whether the next read or write will delete data. True when
-  /// [state] is [SecureStorageUpgradeState.legacyDataUnreadable] and
-  /// `resetOnError` is enabled (the default); when false the data stays on disk
-  /// and the next access fails. Also true in any other [state] when the
-  /// algorithm changed, `migrateOnAlgorithmChange` is off and `resetOnError` is
-  /// on.
+  /// [state] is [SecureStorageUpgradeState.legacyDataUnreadable], the loss is
+  /// proven and `resetOnError` is enabled (the default); when false the data
+  /// stays on disk and the next access fails. Also true in any other [state]
+  /// when the algorithm changed, `migrateOnAlgorithmChange` is off and
+  /// `resetOnError` is on.
   final bool willDiscardOnNextAccess;
 
   /// A human-readable explanation for a log line, if the platform gave one. Not
