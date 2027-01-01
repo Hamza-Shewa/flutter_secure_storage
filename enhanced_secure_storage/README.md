@@ -11,10 +11,10 @@ A Flutter plugin to securely store sensitive data in a key-value pair format usi
 What the fork adds:
 
 - **Reads the data of versions 9, 10 and 11**, and migrates it where needed. On Android, flutter_secure_storage 11 can't read data that version 9 wrote, unless the app ran version 10 in between.
-- **Switching takes two changes**: the dependency and the import. See [Coming from flutter_secure_storage](#coming-from-flutter_secure_storage).
+- **Switching takes two changes** in most apps: the dependency and the import. See [Coming from flutter_secure_storage](#coming-from-flutter_secure_storage).
 - **Fewer ways to lose data**: a cancelled prompt, a locked device or an interrupted migration returns an error and keeps the data.
 
-The [changelog](CHANGELOG.md) lists all differences.
+The [changelog](https://pub.dev/packages/enhanced_secure_storage/changelog) lists all differences.
 
 ## Coming from flutter_secure_storage
 
@@ -49,7 +49,9 @@ Check these points before you release:
 - **Minimum versions**: Android 7.0 (API 24) and iOS 13.
 - **More errors, less silence**: data that can't be read returns an error where older versions returned `null`. Catch `PlatformException` around your calls.
 - **There is no way back to version 9.** It can't read data that was migrated. Test an update on a device with real data first, and read [Going back to an older version](#going-back-to-an-older-version).
-- **Don't use both packages for the same data.** If another package in your app depends on `flutter_secure_storage`, it keeps using the original, and both open the same store by default. Give your own storage a different `storageNamespace` on Android and a different `accountName` on iOS and macOS. Both are new, empty stores, so move your values first.
+- **Don't use both packages for the same data.** If another package in your app depends on `flutter_secure_storage`, it keeps using the original, and both open the same store by default. Opening that store on Android with this package migrates everything in it, and version 9 of the original can then no longer read its own values. `deleteAll` of one also deletes the values of the other. So give this package its own store from the first call on: `storageNamespace` on Android, `accountName` on iOS and macOS, `publicKey` on the web. Windows and Linux have no such option. A new store is empty. To keep your values, read them once with the original package and write them with this one.
+- **macOS with `groupId`**: older versions ignored this option on macOS. It is used now, so the group must be in the `keychain-access-groups` entitlement of the macOS app, otherwise every call fails. See the [README of enhanced_secure_storage_darwin](https://pub.dev/packages/enhanced_secure_storage_darwin).
+- **Native code**: if your own Kotlin or Java code uses the classes of the plugin, their package is now `io.github.hamzashewa.enhancedsecurestorage`.
 - **Tests that mock the method channel** need its new name, `io.github.hamzashewa/enhanced_secure_storage`. `FlutterSecureStorage.setMockInitialValues` works as before.
 
 ## Features
@@ -350,14 +352,16 @@ With `enforceBiometrics: false`, a store that was created without biometrics get
 
 This is about version 9 of flutter_secure_storage. You can go straight from it to this package. Existing data is migrated on the first `read`, `readAll`, `write` or `containsKey`:
 
-- Data that was saved with the default options of version 9 (RSA PKCS1 and AES-CBC) is encrypted again with the current ciphers. This needs `migrateOnAlgorithmChange: true`, the default. With `false` the old data is not migrated, and is **deleted** if `resetOnError` is `true`.
+- Data that was saved with the default options of version 9 (RSA PKCS1 and AES-CBC) is encrypted again with the current ciphers. This needs `migrateOnAlgorithmChange: true`, the default. With `false` the old data is not migrated, and is **deleted** if `resetOnError` is `true`. Only with one of the old ciphers in the options it is migrated anyway.
 - Data that was saved with `encryptedSharedPreferences: true` is copied while the current store is still empty. Use `legacyEncryptedPrefsRecovery` to change that.
 
 The options of version 9 are still accepted, but deprecated. `encryptedSharedPreferences`, `RSA_ECB_PKCS1Padding` and `AES_CBC_PKCS7Padding` no longer have an effect, because old data is recognised without them, and you can remove them. `sharedPreferencesName` still opens the same file. Replace it by `storageNamespace` with the same name.
 
 #### Going back to an older version
 
-This is about going back to flutter_secure_storage. Version 9 can't read data that this package wrote or migrated.
+This is about going back to flutter_secure_storage on Android. On iOS and macOS, older versions can't read values that this package wrote with `useSecureEnclave`.
+
+Version 9 can't read data that this package wrote or migrated.
 
 Versions 10 and 11 can't read a biometric key that this package replaced. With `resetOnError: true` they then **delete that store**. This package replaces a biometric key when its protection changes, and once for keys that were made by flutter_secure_storage 11.2.0 or older. Test a rollback before you need one, and don't keep the only copy of important data in a biometric store.
 
