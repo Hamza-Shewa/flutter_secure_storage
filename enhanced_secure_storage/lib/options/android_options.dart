@@ -186,7 +186,8 @@ class AndroidOptions extends Options {
   /// to the new algorithm. The data stays readable with the old key until the
   /// migration has succeeded, also when a prompt is cancelled.
   /// If false, the old data is deleted when [_resetOnError] is true, and
-  /// otherwise every call returns an error.
+  /// otherwise every call returns an error. Selecting a deprecated cipher of
+  /// version 9 always migrates.
   ///
   /// Defaults to true.
   final bool _migrateOnAlgorithmChange;
@@ -326,10 +327,16 @@ class AndroidOptions extends Options {
   /// Default Android options with standard secure configuration.
   static const AndroidOptions defaultOptions = AndroidOptions();
 
+  /// Whether a cipher of version 9 was selected. New data can't be written with
+  /// it, and without migration the store would be deleted instead.
+  bool get _oldCipher =>
+      _keyCipherAlgorithm == KeyCipherAlgorithm.RSA_ECB_PKCS1Padding ||
+      _storageCipherAlgorithm == StorageCipherAlgorithm.AES_CBC_PKCS7Padding;
+
   @override
   Map<String, String> toMap() => <String, String>{
     'resetOnError': '$_resetOnError',
-    'migrateOnAlgorithmChange': '$_migrateOnAlgorithmChange',
+    'migrateOnAlgorithmChange': '${_migrateOnAlgorithmChange || _oldCipher}',
     'migrateWithBackup': '$_migrateWithBackup',
     'enforceBiometrics': '$_enforceBiometrics',
     'requireBiometricsPerOperation': '$_requireBiometricsPerOperation',
