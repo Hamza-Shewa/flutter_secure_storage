@@ -1,6 +1,8 @@
 # Changelog
 
-## Unreleased
+## 1.0.0-beta.1
+
+First version of this community fork of [flutter_secure_storage_linux](https://pub.dev/packages/flutter_secure_storage_linux), based on its version 4.0.0-beta.1. The changes below are relative to that version. Its own history follows further down.
 
 ### Behavior changes
 
@@ -13,6 +15,8 @@
 * **linux:** an empty string is read back as an empty string instead of `null`
 * **linux:** `deleteAll()` also works when the stored data can't be read
 * **linux:** the error about malformed data no longer contains the stored text
+
+# History of flutter_secure_storage_linux
 
 ## [4.0.0-beta.1](https://github.com/juliansteenbakker/flutter_secure_storage/compare/flutter_secure_storage_linux-v3.0.3...flutter_secure_storage_linux-v4.0.0-beta.1) (2026-09-11)
 

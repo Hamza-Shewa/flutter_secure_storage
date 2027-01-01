@@ -1,6 +1,6 @@
-# flutter_secure_storage_web
+# enhanced_secure_storage_web
 
-This is the platform-specific implementation of `flutter_secure_storage` for web.
+This is the platform-specific implementation of `enhanced_secure_storage` for web.
 
 ## Features
 
@@ -19,7 +19,7 @@ You can use application-specific key wrapping to make keys more secure.
 
 ## Usage
 
-Refer to the main [flutter_secure_storage README](../README.md) for common usage instructions.
+Refer to the main [enhanced_secure_storage README](../README.md) for common usage instructions.
 
 ## License
 

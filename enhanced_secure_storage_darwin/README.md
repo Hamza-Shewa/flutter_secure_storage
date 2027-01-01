@@ -1,6 +1,6 @@
-# flutter_secure_storage_darwin
+# enhanced_secure_storage_darwin
 
-This is the platform-specific implementation of `flutter_secure_storage` for iOS macOS.
+This is the platform-specific implementation of `enhanced_secure_storage` for iOS macOS.
 
 ## Features
 
@@ -60,7 +60,7 @@ If you use `accessControlFlags` or `useSecureEnclave`, add a reason for using Fa
 
 ### macOS: `groupId`
 
-Versions up to 0.4.3 ignored `groupId` on macOS and stored items in the app's default access group. This version uses it. The app must list the group in `keychain-access-groups` for macOS too, or every call fails with `errSecMissingEntitlement` (-34018).
+flutter_secure_storage_darwin 0.4.3 and older ignored `groupId` on macOS and stored items in the app's default access group. This version uses it. The app must list the group in `keychain-access-groups` for macOS too, or every call fails with `errSecMissingEntitlement` (-34018).
 
 Items from older versions are still found: when `groupId` is set, the default group is searched after the configured one, and `delete` and `deleteAll` cover both. The next write of a key moves it to the configured group. If a storage with `groupId` and one without it must hold different values on macOS, give them different `accountName`s.
 
@@ -82,7 +82,7 @@ Items from older versions are still found: when `groupId` is set, the default gr
 
 ## Usage
 
-Refer to the main [flutter_secure_storage README](../README.md) for common usage instructions.
+Refer to the main [enhanced_secure_storage README](../README.md) for common usage instructions.
 
 ## License
 

@@ -1,7 +1,8 @@
 # Changelog
 
-## Unreleased
+## 1.0.0-beta.1
 
+First version of this community fork of [flutter_secure_storage_web](https://pub.dev/packages/flutter_secure_storage_web), based on its version 2.1.1. The changes below are relative to that version. Its own history follows further down.
 
 ### ⚠ Behavior changes
 
@@ -15,6 +16,8 @@
 * **web:** never store a value whose key was removed by a `deleteAll` during the write
 * **web:** `deleteAll` for `publicKey: 'app'` no longer deletes a store named `app.sub`, and `readAll` no longer fails on it
 * **web:** don't create an encryption key when only reading
+
+# History of flutter_secure_storage_web
 
 ## 2.1.1
 - Fix potential key skipping in `readAll` when storage is modified concurrently during async decryption by collecting keys synchronously before awaiting.

@@ -1,6 +1,8 @@
 # Changelog
 
-## Unreleased
+## 1.0.0-beta.1
+
+First version of this community fork of [flutter_secure_storage_windows](https://pub.dev/packages/flutter_secure_storage_windows), based on its version 4.2.2. The changes below are relative to that version. Its own history follows further down.
 
 ### Behavior changes
 
@@ -12,6 +14,8 @@
 
 * The storage file is replaced in one step, so a crash or a full disk during a write no longer loses all values.
 * Data of older versions that could not be migrated stays where it is, instead of being deleted.
+
+# History of flutter_secure_storage_windows
 
 ## 4.2.2
 Fixed `deleteAll` and `containsKey` not acquiring the mutex lock, which could cause data races under concurrent access.

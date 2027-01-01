@@ -1,7 +1,20 @@
 # Changelog
 
-## Unreleased
+## 1.0.0-beta.1
 
+First version of this community fork of [flutter_secure_storage](https://pub.dev/packages/flutter_secure_storage), based on its version 11.2.0. The changes below are relative to that version. Its own history follows further down.
+
+Coming from flutter_secure_storage 9, 10 or 11: change the dependency and the import. Existing data is found and migrated. The README tells what to check.
+
+### Renamed
+
+* the packages, the method channel (`io.github.hamzashewa/enhanced_secure_storage`), and the native plugin classes
+* not renamed: `FlutterSecureStorage`, the option classes, and all names under which data is stored
+
+
+### Features
+
+* the options of versions 9 and 10 are accepted again, as deprecated options: `encryptedSharedPreferences`, `sharedPreferencesName`, `RSA_ECB_PKCS1Padding`, `AES_CBC_PKCS7Padding` and `useDataProtectionKeyChain`. So are `copyWith` of `IOSOptions` and `MacOsOptions`, and `UNSUPPORTED_PLATFORM`.
 
 ### ⚠ Behavior changes
 
@@ -19,9 +32,9 @@
 * **android:** a store with `encryptedSharedPreferences` data of version 9 returns an error while that data can't be read, instead of opening empty. Data whose key is lost is still skipped, and `deleteAll()` gives the old data up.
 * **android:** `migrateWithBackup` no longer creates backups, because every migration is now saved in one step. Backups of older versions are still restored.
 * **android:** for native code that uses the `FlutterSecureStorage` class: `delete` and `deleteAll` declare `throws Exception`, and `isBiometricAvailable()` and `isDeviceSecure()` are no longer public.
-* **darwin:** see the changelog of `flutter_secure_storage_darwin`. Among others, a write fails instead of storing a value with less protection than requested.
-* **windows:** see the changelog of `flutter_secure_storage_windows`. Reading data that can't be decrypted returns an error instead of being treated as an empty store.
-* **linux:** see the changelog of `flutter_secure_storage_linux`. Data that can't be read returns an error instead of `null`.
+* **darwin:** see the changelog of `enhanced_secure_storage_darwin`. Among others, a write fails instead of storing a value with less protection than requested.
+* **windows:** see the changelog of `enhanced_secure_storage_windows`. Reading data that can't be decrypted returns an error instead of being treated as an empty store.
+* **linux:** see the changelog of `enhanced_secure_storage_linux`. Data that can't be read returns an error instead of `null`.
 * **web:** `read` throws a `PlatformException` with code `decryption_failed` if a value can't be decrypted. `readAll` leaves such values out, and throws if it can't decrypt any.
 
 
@@ -50,7 +63,9 @@
 * **android:** add biometric protection to a store that was created before the user enrolled biometrics
 * **android:** don't bring back deleted values from backups or version 9 data
 * **android:** `checkUpgradeStatus()` reports data as `ok` when it can still be decrypted, whatever the stored markers say, and tells when `migrateOnAlgorithmChange: false` is going to delete it
-* **web:** see the changelog of `flutter_secure_storage_web`. Among others, values written at the same time on first use can all be read again.
+* **web:** see the changelog of `enhanced_secure_storage_web`. Among others, values written at the same time on first use can all be read again.
+
+# History of flutter_secure_storage
 
 ## [11.2.0](https://github.com/juliansteenbakker/flutter_secure_storage/compare/flutter_secure_storage-v11.1.1...flutter_secure_storage-v11.2.0) (2026-09-16)
 

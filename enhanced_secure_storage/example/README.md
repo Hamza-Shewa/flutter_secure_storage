@@ -1,10 +1,10 @@
-# flutter_secure_storage Example App
+# enhanced_secure_storage Example App
 
-This is the example application for demonstrating the use of `flutter_secure_storage` on iOS and Android platforms.
+This is the example application for demonstrating the use of `enhanced_secure_storage` on iOS and Android platforms.
 
 ## About
 
-The example app showcases how to securely store and retrieve sensitive data using the `flutter_secure_storage` plugin. It provides a simple interface to demonstrate:
+The example app showcases how to securely store and retrieve sensitive data using the `enhanced_secure_storage` plugin. It provides a simple interface to demonstrate:
 
 - Writing data to secure storage.
 - Reading data from secure storage.
@@ -52,7 +52,7 @@ This will launch the integration tests specified in the `test_driver` directory.
 
 ### iOS
 
-- Use a physical device or simulator running iOS 11.0 or later.
+- Use a physical device or simulator running iOS 13.0 or later.
 - Ensure Keychain sharing is properly configured in the iOS project settings.
 
 ## Modifications

@@ -1,6 +1,6 @@
-# flutter_secure_storage_platform_interface
+# enhanced_secure_storage_platform_interface
 
-This is the common platform interface for `flutter_secure_storage`.
+This is the common platform interface for `enhanced_secure_storage`.
 
 ## Features
 
@@ -12,7 +12,7 @@ Add the dependency in your `pubspec.yaml` and run `flutter pub get`.
 
 ## Usage
 
-This package is not used directly. It provides the foundation for all other platform implementations of `flutter_secure_storage`.
+This package is not used directly. It provides the foundation for all other platform implementations of `enhanced_secure_storage`.
 
 ## License
 

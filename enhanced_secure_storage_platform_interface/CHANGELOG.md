@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.0.0-beta.1
+
+First version of this community fork of [flutter_secure_storage_platform_interface](https://pub.dev/packages/flutter_secure_storage_platform_interface), based on its version 2.1.1. The changes below are relative to that version. Its own history follows further down.
+
+* the package and the method channel have a new name
+
+# History of flutter_secure_storage_platform_interface
+
 ## [2.1.1](https://github.com/juliansteenbakker/flutter_secure_storage/compare/flutter_secure_storage_platform_interface-v2.1.0...flutter_secure_storage_platform_interface-v2.1.1) (2026-09-15)
 
 
