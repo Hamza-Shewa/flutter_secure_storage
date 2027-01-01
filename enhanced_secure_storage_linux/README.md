@@ -1,6 +1,6 @@
-# flutter_secure_storage_linux
+# enhanced_secure_storage_linux
 
-This is the platform-specific implementation of `flutter_secure_storage` for Linux.
+This is the platform-specific implementation of `enhanced_secure_storage` for Linux.
 
 ## Features
 
@@ -106,24 +106,24 @@ eval $(dbus-launch --sh-syntax)
 echo "" | gnome-keyring-daemon --unlock --daemonize --components=secrets
 
 # 2. Build (compiles the test binary alongside the app)
-cd flutter_secure_storage/example
+cd enhanced_secure_storage/example
 flutter build linux --debug
 
 # 3. Run
-cd build/linux/x64/debug/plugins/flutter_secure_storage_linux
+cd build/linux/x64/debug/plugins/enhanced_secure_storage_linux
 ctest --output-on-failure
 ```
 
 ### Integration tests
 
 ```bash
-cd flutter_secure_storage/example
+cd enhanced_secure_storage/example
 xvfb-run flutter test integration_test/linux_test.dart -d linux
 ```
 
 ## Usage
 
-Refer to the main [flutter_secure_storage README](../README.md) for common usage instructions.
+Refer to the main [enhanced_secure_storage README](../README.md) for common usage instructions.
 
 ## License
 

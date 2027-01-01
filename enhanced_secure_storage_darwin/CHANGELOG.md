@@ -1,7 +1,8 @@
 # Changelog
 
-## Unreleased
+## 1.0.0-beta.1
 
+First version of this community fork of [flutter_secure_storage_darwin](https://pub.dev/packages/flutter_secure_storage_darwin), based on its version 0.4.3. The changes below are relative to that version. Its own history follows further down.
 
 ### ⚠ Behavior changes
 
@@ -30,6 +31,8 @@
 * **darwin:** apply `isInvisible` and `isNegative`, which were ignored
 * **darwin:** find items after `label`, `description` or `comment` changes
 * **darwin:** return an error for invalid options instead of crashing
+
+# History of flutter_secure_storage_darwin
 
 ## [0.4.3](https://github.com/juliansteenbakker/flutter_secure_storage/compare/flutter_secure_storage_darwin-v0.4.2...flutter_secure_storage_darwin-v0.4.3) (2026-09-16)
 
