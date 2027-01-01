@@ -1,5 +1,5 @@
 name: Feature request
-description: Suggest an idea or improvement for flutter_secure_storage
+description: Suggest an idea or improvement for enhanced_secure_storage
 labels: [enhancement]
 body:
   - type: checkboxes

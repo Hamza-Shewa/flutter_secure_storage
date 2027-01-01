@@ -16,25 +16,25 @@ coverage:
 flags:
   flutter:
     paths:
-      - flutter_secure_storage/lib/
+      - enhanced_secure_storage/lib/
     carryforward: true
   android:
     paths:
-      - flutter_secure_storage/android/src/main/java/
+      - enhanced_secure_storage/android/src/main/java/
     carryforward: true
 
 ignore:
   # FlutterSecureStorage is covered by Android integration tests, not unit tests
-  - "flutter_secure_storage/android/src/main/java/com/it_nomads/fluttersecurestorage/FlutterSecureStorage.java"
-  # FlutterSecureStoragePlugin is Flutter channel glue, not unit tested
-  - "flutter_secure_storage/android/src/main/java/com/it_nomads/fluttersecurestorage/FlutterSecureStoragePlugin.java"
+  - "enhanced_secure_storage/android/src/main/java/io/github/hamzashewa/enhancedsecurestorage/FlutterSecureStorage.java"
+  # EnhancedSecureStoragePlugin is Flutter channel glue, not unit tested
+  - "enhanced_secure_storage/android/src/main/java/io/github/hamzashewa/enhancedsecurestorage/EnhancedSecureStoragePlugin.java"
   # crypto/ is a bundled copy of the AndroidX crypto library, not our code
-  - "flutter_secure_storage/android/src/main/java/com/it_nomads/fluttersecurestorage/crypto/**"
+  - "enhanced_secure_storage/android/src/main/java/io/github/hamzashewa/enhancedsecurestorage/crypto/**"
   # KeyCipher implementations require AndroidKeyStore (hardware-backed), covered by integration tests
-  - "flutter_secure_storage/android/src/main/java/com/it_nomads/fluttersecurestorage/ciphers/KeyCipherImplementationAES23.java"
-  - "flutter_secure_storage/android/src/main/java/com/it_nomads/fluttersecurestorage/ciphers/KeyCipherImplementationRSA18.java"
-  - "flutter_secure_storage/android/src/main/java/com/it_nomads/fluttersecurestorage/ciphers/KeyCipherImplementationRSAOAEP.java"
+  - "enhanced_secure_storage/android/src/main/java/io/github/hamzashewa/enhancedsecurestorage/ciphers/KeyCipherImplementationAES23.java"
+  - "enhanced_secure_storage/android/src/main/java/io/github/hamzashewa/enhancedsecurestorage/ciphers/KeyCipherImplementationRSA18.java"
+  - "enhanced_secure_storage/android/src/main/java/io/github/hamzashewa/enhancedsecurestorage/ciphers/KeyCipherImplementationRSAOAEP.java"
   # StorageCipherImplementationAES23 requires an initialized biometric Cipher, covered by integration tests
-  - "flutter_secure_storage/android/src/main/java/com/it_nomads/fluttersecurestorage/ciphers/StorageCipherImplementationAES23.java"
+  - "enhanced_secure_storage/android/src/main/java/io/github/hamzashewa/enhancedsecurestorage/ciphers/StorageCipherImplementationAES23.java"
   # UpgradeInspector's decrypt/keystore probes require AndroidKeyStore, covered by the upgrade matrix on a device
-  - "flutter_secure_storage/android/src/main/java/com/it_nomads/fluttersecurestorage/UpgradeInspector.java"
+  - "enhanced_secure_storage/android/src/main/java/io/github/hamzashewa/enhancedsecurestorage/UpgradeInspector.java"

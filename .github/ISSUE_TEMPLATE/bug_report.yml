@@ -1,5 +1,5 @@
 name: Bug report
-description: Report a problem with flutter_secure_storage
+description: Report a problem with enhanced_secure_storage
 labels: [bug]
 body:
   - type: checkboxes
@@ -12,8 +12,8 @@ body:
 
   - type: input
     attributes:
-      label: flutter_secure_storage version
-      placeholder: e.g. 11.0.0
+      label: enhanced_secure_storage version
+      placeholder: e.g. 1.0.0-beta.1
     validations:
       required: true
 

@@ -1,13 +1,59 @@
-# flutter_secure_storage
+# enhanced_secure_storage
 
-[![Pub Version](https://img.shields.io/pub/v/flutter_secure_storage.svg)](https://pub.dev/packages/flutter_secure_storage)
-[![Pub Version Prerelease](https://img.shields.io/pub/v/flutter_secure_storage.svg?include_prereleases)](https://pub.dev/packages/flutter_secure_storage)
-[![Build Status](https://github.com/juliansteenbakker/flutter_secure_storage/actions/workflows/ci.yml/badge.svg)](https://github.com/juliansteenbakker/flutter_secure_storage/actions/workflows/ci.yml)
+[![Pub Version](https://img.shields.io/pub/v/enhanced_secure_storage.svg?include_prereleases)](https://pub.dev/packages/enhanced_secure_storage)
+[![Build Status](https://github.com/Hamza-Shewa/flutter_secure_storage/actions/workflows/ci.yml/badge.svg)](https://github.com/Hamza-Shewa/flutter_secure_storage/actions/workflows/ci.yml)
 [![Code Quality: Very Good Analysis](https://img.shields.io/badge/style-very_good_analysis-B22C89.svg)](https://pub.dev/packages/very_good_analysis)
-[![Codecov](https://codecov.io/gh/juliansteenbakker/flutter_secure_storage/graph/badge.svg?token=UUVTJ6MS4A)](https://codecov.io/gh/juliansteenbakker/flutter_secure_storage)
-[![GitHub Sponsors](https://img.shields.io/github/sponsors/juliansteenbakker)](https://github.com/sponsors/juliansteenbakker)
 
 A Flutter plugin to securely store sensitive data in a key-value pair format using platform-specific secure storage solutions. It supports Android, iOS, macOS, Windows, Linux, and Web.
+
+**This is a community fork of [flutter_secure_storage](https://pub.dev/packages/flutter_secure_storage), based on its version 11.2.0.** It is not an official update of that package, and its authors are not involved in it. They wrote most of the code: thank you!
+
+What the fork adds:
+
+- **Reads the data of versions 9, 10 and 11**, and migrates it where needed. On Android, flutter_secure_storage 11 can't read data that version 9 wrote, unless the app ran version 10 in between.
+- **Switching takes two changes** in most apps: the dependency and the import. See [Coming from flutter_secure_storage](#coming-from-flutter_secure_storage).
+- **Fewer ways to lose data**: a cancelled prompt, a locked device or an interrupted migration returns an error and keeps the data.
+
+The [changelog](https://pub.dev/packages/enhanced_secure_storage/changelog) lists all differences.
+
+## Coming from flutter_secure_storage
+
+1. Replace the dependency in `pubspec.yaml`. Also remove any `flutter_secure_storage_*` packages that you added yourself.
+
+   ```yaml
+   dependencies:
+     enhanced_secure_storage: ^1.0.0-beta.1 # was: flutter_secure_storage
+   ```
+
+2. Replace the import:
+
+   ```dart
+   import 'package:enhanced_secure_storage/enhanced_secure_storage.dart';
+   ```
+
+The rest of your code stays the same: the class is still called `FlutterSecureStorage`, and the options of versions 9, 10 and 11 are accepted. Some are deprecated, and the analyzer tells you what to use instead. One combination is refused, because it never protected anything: use `AndroidOptions.biometric(enforceBiometrics: true)` instead of `AndroidOptions(enforceBiometrics: true)`. Keep the options that decide where data is stored, such as `sharedPreferencesName`, `preferencesKeyPrefix`, `accountName` and `groupId`, as they are.
+
+The data that your app stored is found under the same names as before:
+
+| Platform   | Data of versions 9, 10 and 11 |
+|------------|-------------------------------|
+| Android    | Read. Data in an older format, including `encryptedSharedPreferences` of version 9, is migrated on first use. See [Upgrading from version 9](#upgrading-from-version-9). |
+| iOS, macOS | Read from the same keychain items. |
+| Windows    | Read from the same file. |
+| Linux      | Read from the same keyring. Entries that an older version stored under a wrong schema name are copied on the first read. |
+| Web        | Read from the same browser storage. |
+
+Check these points before you release:
+
+- **`resetOnError` is `true` by default**, as in versions 10 and 11. It was `false` in version 9. Android data that can never be decrypted again is then deleted instead of returning an error every time. See [When data is deleted](#when-data-is-deleted-resetonerror).
+- **Minimum versions**: Android 7.0 (API 24) and iOS 13.
+- **More errors, less silence**: data that can't be read returns an error where older versions returned `null`. Catch `PlatformException` around your calls.
+- **There is no way back to version 9.** It can't read data that was migrated. Test an update on a device with real data first, and read [Going back to an older version](#going-back-to-an-older-version).
+- **One extra prompt on Android.** If your app already stores data with biometrics, the first call after the update can ask the user twice: once for the old key, and once for the new key that replaces it. Later calls ask as before. If the user cancels the second prompt, the data stays readable, and the key is replaced another time.
+- **Don't use both packages for the same data.** If another package in your app depends on `flutter_secure_storage`, it keeps using the original, and both open the same store by default. Opening that store on Android with this package migrates everything in it, and version 9 of the original can then no longer read its own values. `deleteAll` of one also deletes the values of the other. So give this package its own store from the first call on: `storageNamespace` on Android, `accountName` on iOS and macOS, `publicKey` on the web. Windows and Linux have no such option. A new store is empty. To keep your values, read them once with the original package and write them with this one.
+- **macOS with `groupId`**: older versions ignored this option on macOS. It is used now, so the group must be in the `keychain-access-groups` entitlement of the macOS app, otherwise every call fails. See the [README of enhanced_secure_storage_darwin](https://pub.dev/packages/enhanced_secure_storage_darwin).
+- **Native code**: if your own Kotlin or Java code uses the classes of the plugin, their package is now `io.github.hamzashewa.enhancedsecurestorage`.
+- **Tests that mock the method channel** need its new name, `io.github.hamzashewa/enhanced_secure_storage`. `FlutterSecureStorage.setMockInitialValues` works as before.
 
 ## Features
 
@@ -20,11 +66,11 @@ A Flutter plugin to securely store sensitive data in a key-value pair format usi
 ## Important notice for Android
 - Data is encrypted with AES-GCM. By default its key is protected by RSA OAEP, and with `AndroidOptions.biometric()` by a key that can require authentication.
 - The minimum Android version is 7.0 (API 24).
-- Data of version 9 is migrated automatically, also without installing version 10 first. See [Upgrading from version 9](#upgrading-from-version-9).
+- Data of flutter_secure_storage 9 is migrated automatically, also without installing version 10 first. See [Upgrading from version 9](#upgrading-from-version-9).
 - Going back to an older version can delete data. See [Going back to an older version](#going-back-to-an-older-version).
 
 ## Important notice for Web
-flutter_secure_storage only works on HTTPS or localhost environments. [Please see this issue for more information.](https://github.com/juliansteenbakker/flutter_secure_storage/issues/320#issuecomment-976308930)
+enhanced_secure_storage only works on HTTPS or localhost environments. [Please see this issue for more information.](https://github.com/juliansteenbakker/flutter_secure_storage/issues/320#issuecomment-976308930)
 
 ## Installation
 
@@ -34,7 +80,7 @@ Add the dependency in your `pubspec.yaml` file:
 
 ```
 dependencies:
-flutter_secure_storage: ^<latest_version>
+  enhanced_secure_storage: ^1.0.0-beta.1
 ```
 
 Then run:
@@ -43,24 +89,24 @@ Then run:
 
 ### Using this package from git
 
-The platform code for iOS, macOS, Linux, Windows and Web is in separate packages. A git dependency on `flutter_secure_storage` alone still gets those from pub.dev, without the changes in the repository. Override them with the same `ref`:
+The platform code for iOS, macOS, Linux, Windows and Web is in separate packages. A git dependency on `enhanced_secure_storage` alone still gets those from pub.dev, without the changes in the repository. Override them with the same `ref`:
 
 ```yaml
 dependencies:
-  flutter_secure_storage:
-    git: {url: "https://github.com/<owner>/flutter_secure_storage.git", ref: "<commit>", path: flutter_secure_storage}
+  enhanced_secure_storage:
+    git: {url: "https://github.com/Hamza-Shewa/flutter_secure_storage.git", ref: "<commit>", path: enhanced_secure_storage}
 
 dependency_overrides:
-  flutter_secure_storage_darwin:
-    git: {url: "https://github.com/<owner>/flutter_secure_storage.git", ref: "<commit>", path: flutter_secure_storage_darwin}
-  flutter_secure_storage_linux:
-    git: {url: "https://github.com/<owner>/flutter_secure_storage.git", ref: "<commit>", path: flutter_secure_storage_linux}
-  flutter_secure_storage_platform_interface:
-    git: {url: "https://github.com/<owner>/flutter_secure_storage.git", ref: "<commit>", path: flutter_secure_storage_platform_interface}
-  flutter_secure_storage_web:
-    git: {url: "https://github.com/<owner>/flutter_secure_storage.git", ref: "<commit>", path: flutter_secure_storage_web}
-  flutter_secure_storage_windows:
-    git: {url: "https://github.com/<owner>/flutter_secure_storage.git", ref: "<commit>", path: flutter_secure_storage_windows}
+  enhanced_secure_storage_darwin:
+    git: {url: "https://github.com/Hamza-Shewa/flutter_secure_storage.git", ref: "<commit>", path: enhanced_secure_storage_darwin}
+  enhanced_secure_storage_linux:
+    git: {url: "https://github.com/Hamza-Shewa/flutter_secure_storage.git", ref: "<commit>", path: enhanced_secure_storage_linux}
+  enhanced_secure_storage_platform_interface:
+    git: {url: "https://github.com/Hamza-Shewa/flutter_secure_storage.git", ref: "<commit>", path: enhanced_secure_storage_platform_interface}
+  enhanced_secure_storage_web:
+    git: {url: "https://github.com/Hamza-Shewa/flutter_secure_storage.git", ref: "<commit>", path: enhanced_secure_storage_web}
+  enhanced_secure_storage_windows:
+    git: {url: "https://github.com/Hamza-Shewa/flutter_secure_storage.git", ref: "<commit>", path: enhanced_secure_storage_windows}
 ```
 
 `dependency_overrides` only work in the `pubspec.yaml` of the app itself. Check `pubspec.lock` afterwards: all six packages must have `source: git` and the same `resolved-ref`.
@@ -70,7 +116,7 @@ dependency_overrides:
 ### Import the Package
 
 
-`import 'package:flutter_secure_storage/flutter_secure_storage.dart';`
+`import 'package:enhanced_secure_storage/enhanced_secure_storage.dart';`
 
 ### Create an Instance
 
@@ -214,7 +260,7 @@ Future<void> movePin() async {
 }
 ```
 
-The `sharedPreferencesName` option of version 10 and older is the exception: the same name as `storageNamespace` opens the same data.
+The deprecated `sharedPreferencesName` option is the exception: the same name as `storageNamespace` opens the same data.
 
 `migrateWithBackup` is still accepted but no longer needed, because every migration now works as described above. Backups that an older version left behind are still restored.
 
@@ -237,7 +283,7 @@ With `resetOnError: false` nothing is deleted and you get the error. Call `delet
 
 #### Biometric Authentication
 
-Flutter Secure Storage supports biometric authentication (fingerprint, face recognition, etc.) on Android 9 (API 28) and higher.
+This plugin supports biometric authentication (fingerprint, face recognition, etc.) on Android 9 (API 28) and higher.
 
 ##### Required Permissions
 
@@ -305,16 +351,20 @@ With `enforceBiometrics: false`, a store that was created without biometrics get
 
 #### Upgrading from version 9
 
-You can go straight from version 9 to this version. Existing data is migrated on the first `read`, `readAll`, `write` or `containsKey`:
+This is about version 9 of flutter_secure_storage. You can go straight from it to this package. Existing data is migrated on the first `read`, `readAll`, `write` or `containsKey`:
 
-- Data that was saved with the default options of version 9 (RSA PKCS1 and AES-CBC) is encrypted again with the current ciphers. This needs `migrateOnAlgorithmChange: true`, the default. With `false` the old data is not migrated, and is **deleted** if `resetOnError` is `true`.
+- Data that was saved with the default options of version 9 (RSA PKCS1 and AES-CBC) is encrypted again with the current ciphers. This needs `migrateOnAlgorithmChange: true`, the default. With `false` the old data is not migrated, and is **deleted** if `resetOnError` is `true`. Only with one of the old ciphers in the options it is migrated anyway.
 - Data that was saved with `encryptedSharedPreferences: true` is copied while the current store is still empty. Use `legacyEncryptedPrefsRecovery` to change that.
 
-If you used `sharedPreferencesName`, pass the same name as `storageNamespace`.
+The options of version 9 are still accepted, but deprecated. `encryptedSharedPreferences`, `RSA_ECB_PKCS1Padding` and `AES_CBC_PKCS7Padding` no longer have an effect, because old data is recognised without them, and you can remove them. `sharedPreferencesName` still opens the same file. Replace it by `storageNamespace` with the same name.
 
 #### Going back to an older version
 
-Older versions can't read a biometric key that this version replaced. With `resetOnError: true` they then **delete that store**. This version replaces a biometric key when its protection changes, and once for keys that were made by version 11.2.0 or older. Test a rollback before you need one, and don't keep the only copy of important data in a biometric store.
+This is about going back to flutter_secure_storage on Android. On iOS and macOS, older versions can't read values that this package wrote with `useSecureEnclave`.
+
+Version 9 can't read data that this package wrote or migrated.
+
+Versions 10 and 11 can't read a biometric key that this package replaced. With `resetOnError: true` they then **delete that store**. This package replaces a biometric key when its protection changes, and once for keys that were made by flutter_secure_storage 11.2.0 or older. Test a rollback before you need one, and don't keep the only copy of important data in a biometric store.
 
 ### macOS & iOS
 
@@ -338,7 +388,7 @@ Add `NSFaceIDUsageDescription` to `ios/Runner/Info.plist`. Without it, Face ID c
 <string>Unlock your stored data</string>
 ```
 
-With `biometryCurrentSet`, an item can no longer be read after the user adds or removes a finger or face. The [README of flutter_secure_storage_darwin](https://github.com/juliansteenbakker/flutter_secure_storage/tree/develop/flutter_secure_storage_darwin) describes all flags, the Secure Enclave, and which options can't be combined.
+With `biometryCurrentSet`, an item can no longer be read after the user adds or removes a finger or face. The [README of enhanced_secure_storage_darwin](https://github.com/Hamza-Shewa/flutter_secure_storage/tree/develop/enhanced_secure_storage_darwin) describes all flags, the Secure Enclave, and which options can't be combined.
 
 #### Keychain Sharing
 
@@ -411,7 +461,9 @@ After completing these steps, key lookups should work correctly after hot restar
 
 ### Web
 
-Flutter Secure Storage uses an experimental implementation using WebCrypto. Use at your own risk at this time. Feedback welcome to improve it. The intent is that the browser is creating the private key, and as a result, the encrypted strings in local_storage are not portable to other browsers or other machines and will only work on the same domain.
+#### Configure Web Version
+
+This plugin uses an experimental implementation using WebCrypto. Use at your own risk at this time. Feedback welcome to improve it. The intent is that the browser is creating the private key, and as a result, the encrypted strings in local_storage are not portable to other browsers or other machines and will only work on the same domain.
 
 **It is VERY important that you have HTTP Strict Forward Secrecy enabled and the proper headers applied to your responses or you could be subject to a javascript hijack.**
 
@@ -427,7 +479,7 @@ Good to know:
 
 #### application-specific key option
 
-On the web, all keys are stored in LocalStorage. flutter_secure_storage has an option for the web to wrap this stored key with an application-specific key to make it more difficult to analyze. Both values are Base64: an AES key of 16, 24 or 32 bytes, and an IV of 12 bytes.
+On the web, all keys are stored in LocalStorage. enhanced_secure_storage has an option for the web to wrap this stored key with an application-specific key to make it more difficult to analyze. Both values are Base64: an AES key of 16, 24 or 32 bytes, and an IV of 12 bytes.
 
 ```dart
 final _storage = const FlutterSecureStorage(
@@ -524,18 +576,7 @@ stored in the Freedesktop [Secret Service](https://specifications.freedesktop.or
 file that is encrypted using a master secret that was provided by the [Secret
 Portal](https://flatpak.github.io/xdg-desktop-portal/docs/doc-org.freedesktop.portal.Secret.html) (suitable for sandboxed environments, such as Flatpak/Snap).
 
-For more details, including known issues and CI setup, see the [`flutter_secure_storage_linux` README](https://pub.dev/packages/flutter_secure_storage_linux).
-
-#### Alternative implementations
-
-These are unofficial, non-endorsed plugin implementations of `flutter_secure_storage` and do not depend on `libsecret`:
-
-- [`flutter_secure_storage_linux_secret_service`](https://pub.dev/packages/flutter_secure_storage_linux_secret_service): a pure-Dart Linux implementation that communicates directly with the standard Secret Service API over D-Bus.
-  - When `flutter_secure_storage_linux` or `libsecret` is using the Secret Service API, existing secrets remain interoperable with this implementation. This is not an official interoperability guarantee.
-- [`flutter_secure_storage_linux_portal`](https://pub.dev/packages/flutter_secure_storage_linux_portal): a pure-Dart Linux implementation that uses the Secret Portal API to obtain a master secret and encrypts the secrets in a local file. Typically used for sandboxed environments (Flatpak/Snap).
-  - Secrets stored by this implementation are not interoperable with `flutter_secure_storage_linux` or `libsecret`.
- 
-These two packages implement the two storage mechanisms used by `libsecret`: the Secret Service API and the Secret Portal API. They can be used independently or together.
+For more details, including known issues and CI setup, see the [`enhanced_secure_storage_linux` README](https://pub.dev/packages/enhanced_secure_storage_linux).
 
 ## Integration Tests
 
@@ -565,8 +606,8 @@ This will prepare the project for development by linking and configuring all req
 
 ## API Reference
 
-For a complete list of available methods and configuration options, refer to the [API documentation](https://pub.dev/documentation/flutter_secure_storage/latest/).
+For a complete list of available methods and configuration options, refer to the [API documentation](https://pub.dev/documentation/enhanced_secure_storage/latest/).
 
 ## License
 
-This project is licensed under the BSD 3 License. See the [LICENSE](LICENSE) file for details.
+This project is licensed under the BSD 3 License, like flutter_secure_storage, which it is based on. See the [LICENSE](LICENSE) file for details and for the copyright of the original authors.
