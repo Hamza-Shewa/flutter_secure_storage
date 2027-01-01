@@ -21,9 +21,12 @@ class MacOsOptions extends AppleOptions {
     super.shouldReturnPersistentReference,
     super.authenticationUIBehavior,
     super.accessControlFlags,
-    this.usesDataProtectionKeychain = true,
+    bool usesDataProtectionKeychain = true,
+    @Deprecated('Use usesDataProtectionKeychain instead.')
+    bool? useDataProtectionKeyChain,
     super.useSecureEnclave = false,
-  });
+  }) : usesDataProtectionKeychain =
+           useDataProtectionKeyChain ?? usesDataProtectionKeychain;
 
   /// `kSecUseDataProtectionKeychain` (macOS only): **Shared**.
   /// Indicates whether the macOS data protection keychain is used.
@@ -44,4 +47,36 @@ class MacOsOptions extends AppleOptions {
     ...super.toMap(),
     'usesDataProtectionKeychain': '$usesDataProtectionKeychain',
   };
+
+  /// Creates a copy of these options with the given fields replaced.
+  MacOsOptions copyWith({
+    String? groupId,
+    String? accountName,
+    KeychainAccessibility? accessibility,
+    bool? synchronizable,
+    bool? usesDataProtectionKeychain,
+    @Deprecated('Use usesDataProtectionKeychain instead.')
+    bool? useDataProtectionKeyChain,
+  }) => MacOsOptions(
+    accountName: accountName ?? this.accountName,
+    groupId: groupId ?? this.groupId,
+    accessibility: accessibility ?? this.accessibility,
+    synchronizable: synchronizable ?? this.synchronizable,
+    label: label,
+    description: description,
+    comment: comment,
+    isInvisible: isInvisible,
+    isNegative: isNegative,
+    creationDate: creationDate,
+    lastModifiedDate: lastModifiedDate,
+    resultLimit: resultLimit,
+    shouldReturnPersistentReference: shouldReturnPersistentReference,
+    authenticationUIBehavior: authenticationUIBehavior,
+    accessControlFlags: accessControlFlags,
+    useSecureEnclave: useSecureEnclave,
+    usesDataProtectionKeychain:
+        useDataProtectionKeyChain ??
+        usesDataProtectionKeychain ??
+        this.usesDataProtectionKeychain,
+  );
 }

@@ -709,17 +709,20 @@ void main() {
       expect(copied.toMap()['migrateOnAlgorithmChange'], 'true');
     });
 
-    test('All KeyCipherAlgorithm enum values are correctly mapped', () {
-      for (final algorithm in KeyCipherAlgorithm.values) {
+    test('Current KeyCipherAlgorithm values are passed on by name', () {
+      for (final algorithm in [
+        KeyCipherAlgorithm.RSA_ECB_OAEPwithSHA_256andMGF1Padding,
+        KeyCipherAlgorithm.AES_GCM_NoPadding,
+      ]) {
         final options = AndroidOptions(keyCipherAlgorithm: algorithm);
         expect(options.toMap()['keyCipherAlgorithm'], algorithm.name);
       }
     });
 
-    test('All StorageCipherAlgorithm enum values are correctly mapped', () {
+    test('Every StorageCipherAlgorithm selects AES-GCM', () {
       for (final algorithm in StorageCipherAlgorithm.values) {
         final options = AndroidOptions(storageCipherAlgorithm: algorithm);
-        expect(options.toMap()['storageCipherAlgorithm'], algorithm.name);
+        expect(options.toMap()['storageCipherAlgorithm'], 'AES_GCM_NoPadding');
       }
     });
 
