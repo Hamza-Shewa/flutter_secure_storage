@@ -81,6 +81,12 @@ Apart from libsecret, a running keyring service is required at runtime. This is 
 
 ## Known issues
 
+### Warning "no static libstdc++ found"
+
+The Linux library of Flutter 3.50 exports a part of the C++ unwinder. In a plugin that uses the C++ library of the system, every exception then aborts the app, for example when the keyring is locked. This plugin avoids that by linking libstdc++ statically.
+
+Ubuntu and Debian install the static library together with the compiler. On Fedora, install it with `sudo dnf install libstdc++-static`, and run `flutter clean` before you build again. Without it the plugin still builds, but with Flutter 3.50 its errors abort the app.
+
 ### Flutter installed via snap on Ubuntu 22.04+
 
 Building with the Flutter snap may produce linker errors like:

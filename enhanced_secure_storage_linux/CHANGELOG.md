@@ -11,6 +11,7 @@ First version of this community fork of [flutter_secure_storage_linux](https://p
 
 ### Bug fixes
 
+* **linux:** errors no longer abort the app with Flutter 3.50, which exports a part of the C++ unwinder. Building needs a static libstdc++ for this, see the README
 * **linux:** deleted values no longer come back from the copy that an older version left behind
 * **linux:** an empty string is read back as an empty string instead of `null`
 * **linux:** `deleteAll()` also works when the stored data can't be read

@@ -27,6 +27,25 @@ target_link_libraries(${PLUGIN_NAME} PRIVATE flutter)
 target_link_libraries(${PLUGIN_NAME} PRIVATE PkgConfig::GTK)
 target_link_libraries(${PLUGIN_NAME} PRIVATE PkgConfig::LIBSECRET)
 
+# Since 3.50, libflutter_linux_gtk.so exports a part of the C++ unwinder. Mixed
+# with the one of the system, that aborts the app on every exception, also on
+# one that the plugin catches. So the plugin brings its own, and keeps it private.
+include(CheckCXXSourceCompiles)
+set(CMAKE_REQUIRED_LIBRARIES -static-libstdc++ -static-libgcc)
+check_cxx_source_compiles("
+  #include <stdexcept>
+  int main() { try { throw std::runtime_error(\"\"); } catch (const std::exception &) {} }
+" SECURE_STORAGE_HAS_STATIC_LIBSTDCXX)
+unset(CMAKE_REQUIRED_LIBRARIES)
+if(SECURE_STORAGE_HAS_STATIC_LIBSTDCXX)
+  target_link_libraries(${PLUGIN_NAME} PRIVATE
+    -static-libstdc++ -static-libgcc -Wl,--exclude-libs,ALL)
+else()
+  message(WARNING "enhanced_secure_storage_linux: no static libstdc++ found. With "
+    "Flutter 3.50 or newer, storage errors can abort the app. Install it "
+    "(Fedora: libstdc++-static) and build again.")
+endif()
+
 # List of absolute paths to libraries that should be bundled with the plugin
 set(enhanced_secure_storage_bundled_libraries
   ""
