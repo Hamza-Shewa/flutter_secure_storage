@@ -92,7 +92,7 @@ void main() {
       final locks = web.window.navigator.getProperty<JSObject>('locks'.toJS);
       final request = locks.callMethod<JSPromise>(
         'request'.toJS,
-        'enhanced_secure_storage.test_fss_web'.toJS,
+        'flutter_secure_storage.test_fss_web'.toJS,
         ((JSAny? _) {
           locked.complete();
           return release.future.toJS;
