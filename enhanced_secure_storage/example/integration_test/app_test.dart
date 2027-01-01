@@ -1,4 +1,4 @@
-import 'dart:io' show Platform;
+import 'dart:io' show Directory, Platform;
 
 import 'package:enhanced_secure_storage/enhanced_secure_storage.dart';
 import 'package:enhanced_secure_storage_example/main.dart';
@@ -7,6 +7,17 @@ import 'package:enhanced_secure_storage_example/main.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:integration_test/integration_test.dart';
+
+/// Whether the tests run on an iOS simulator.
+///
+/// `Platform.environment` can't tell, because Dart leaves it empty on iOS. The
+/// files of a simulator are in a CoreSimulator folder of the Mac, which a real
+/// device doesn't have. `--dart-define=IS_SIMULATOR=true` sets it by hand.
+final bool _isIOSSimulator = Platform.isIOS &&
+    (const bool.fromEnvironment('IS_SIMULATOR') ||
+        Directory.systemTemp.path.contains('/CoreSimulator/'));
+
+final bool _isIOSDevice = Platform.isIOS && !_isIOSSimulator;
 
 void main() {
   IntegrationTestWidgetsFlutterBinding.ensureInitialized();
@@ -200,9 +211,7 @@ void main() {
     });
 
     testWidgets('Enclave requested on iOS Simulator falls back gracefully',
-        skip: !(Platform.isIOS &&
-            Platform.environment.containsKey('SIMULATOR_DEVICE_NAME')),
-        (tester) async {
+        skip: !_isIOSSimulator, (tester) async {
       const storage = FlutterSecureStorage();
       const key = 'it_enclave_sim_fallback_key';
       const value = 'sim_fallback_secret';
@@ -235,9 +244,7 @@ void main() {
 
     testWidgets(
         'iOS device: baseline (useSecureEnclave=false) write/read/delete',
-        skip: !(Platform.isIOS &&
-            !Platform.environment.containsKey('SIMULATOR_DEVICE_NAME')),
-        (tester) async {
+        skip: !_isIOSDevice, (tester) async {
       const storage = FlutterSecureStorage();
       const key = 'it_enclave_device_baseline_key';
       const value = 'device_baseline_secret';
@@ -316,9 +323,7 @@ void main() {
 
     testWidgets(
         'iOS device: useSecureEnclave=true with non-prompting access control (applicationPassword) write/read/delete',
-        skip: !(Platform.isIOS &&
-            !Platform.environment.containsKey('SIMULATOR_DEVICE_NAME')),
-        (tester) async {
+        skip: !_isIOSDevice, (tester) async {
       const storage = FlutterSecureStorage();
       const key = 'it_enclave_device_enabled_key';
       const value = 'device_enclave_secret';
@@ -363,9 +368,7 @@ void main() {
     // passcode/biometrics. Enter your device passcode when prompted - it should
     // prompt once per call.
     testWidgets('iOS device: readAll with Secure Enclave items',
-        skip: !(Platform.isIOS &&
-            !Platform.environment.containsKey('SIMULATOR_DEVICE_NAME')),
-        (tester) async {
+        skip: !_isIOSDevice, (tester) async {
       const storage = FlutterSecureStorage();
       // Use default userPresence (no applicationPassword) - should work with
       // device passcode
@@ -411,9 +414,7 @@ void main() {
 
     testWidgets(
         'iOS device: readAll with mixed Secure Enclave and standard items',
-        skip: !(Platform.isIOS &&
-            !Platform.environment.containsKey('SIMULATOR_DEVICE_NAME')),
-        (tester) async {
+        skip: !_isIOSDevice, (tester) async {
       const storage = FlutterSecureStorage();
       // Use default userPresence - should work with device passcode
       const enclaveOptions = IOSOptions(
@@ -513,9 +514,7 @@ void main() {
     );
 
     testWidgets('iOS device: item written without SE can be read with SE',
-        skip: !(Platform.isIOS &&
-            !Platform.environment.containsKey('SIMULATOR_DEVICE_NAME')),
-        (tester) async {
+        skip: !_isIOSDevice, (tester) async {
       const storage = FlutterSecureStorage();
       const key = 'it_se_existing_data_key';
       const value = 'existing_value';
@@ -547,9 +546,7 @@ void main() {
     });
 
     testWidgets('iOS device: deleteAll with Secure Enclave items',
-        skip: !(Platform.isIOS &&
-            !Platform.environment.containsKey('SIMULATOR_DEVICE_NAME')),
-        (tester) async {
+        skip: !_isIOSDevice, (tester) async {
       const storage = FlutterSecureStorage();
       // Use default userPresence - should work with device passcode
       const enclaveOptions = IOSOptions(
