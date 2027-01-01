@@ -10,7 +10,8 @@ import 'package:integration_test/integration_test.dart';
 /// storage data still exists in another collection.
 ///
 /// Reads and mutations must fail closed instead of treating this as a fresh
-/// profile or creating a second default collection.
+/// profile or creating a second default collection. Only deleteAll works, and
+/// deletes that data.
 ///
 /// This suite deletes the current default collection. It is disabled unless
 /// explicitly enabled and must only run against an isolated test keyring.
@@ -128,12 +129,6 @@ void main() {
         expect(await _readDefaultAlias(), '/');
       });
 
-      tearDownAll(() async {
-        await _setDefaultAlias(_sessionCollectionPath);
-        expect(await _storage.read(key: _sentinelKey), _sentinelValue);
-        await _storage.deleteAll();
-      });
-
       testWidgets('read fails closed', (_) async {
         await _expectKeyringUnavailable(
           () async {
@@ -166,8 +161,18 @@ void main() {
         );
       });
 
-      testWidgets('deleteAll fails closed', (_) async {
-        await _expectKeyringUnavailable(_storage.deleteAll);
+      testWidgets('deleteAll deletes the data that is left', (_) async {
+        // The calls above must not have touched it.
+        await _setDefaultAlias(_sessionCollectionPath);
+        expect(await _storage.read(key: _sentinelKey), _sentinelValue);
+        await _setDefaultAlias('/');
+
+        await _storage.deleteAll();
+
+        // Look in the collection that held the data, not only without one.
+        await _setDefaultAlias(_sessionCollectionPath);
+        expect(await _storage.readAll(), isEmpty);
+        await _setDefaultAlias('/');
       });
     },
     skip: kIsWeb || !Platform.isLinux || !_destructiveTestsEnabled
