@@ -1,5 +1,7 @@
 // Ignore name convention for constants for backwards compatibility
 // ignore_for_file: constant_identifier_names
+// The options of versions 9 and 10 keep working.
+// ignore_for_file: deprecated_member_use_from_same_package
 
 part of '../enhanced_secure_storage.dart';
 
@@ -10,12 +12,22 @@ enum KeyCipherAlgorithm {
 
   /// AES/GCM/NoPadding for KeyStore-based key wrapping (supports biometrics).
   AES_GCM_NoPadding,
+
+  /// The default of version 9. Selects [RSA_ECB_OAEPwithSHA_256andMGF1Padding]:
+  /// existing data is read with the old cipher and moved to the current one.
+  @Deprecated('Remove it. Existing data is migrated automatically.')
+  RSA_ECB_PKCS1Padding,
 }
 
 /// Algorithm used to encrypt stored data.
 enum StorageCipherAlgorithm {
   /// AES/GCM/NoPadding (default).
   AES_GCM_NoPadding,
+
+  /// The default of version 9. Selects [AES_GCM_NoPadding]: existing data is
+  /// read with the old cipher and moved to the current one.
+  @Deprecated('Remove it. Existing data is migrated automatically.')
+  AES_CBC_PKCS7Padding,
 }
 
 /// Controls which authentication methods are accepted when biometric
@@ -73,6 +85,8 @@ class AndroidOptions extends Options {
   /// - AES_GCM_NoPadding storage + AES_GCM_NoPadding key
   ///   (KeyStore-based, supports biometrics)
   const AndroidOptions({
+    @Deprecated('Remove it. Existing data is migrated automatically.')
+    bool? encryptedSharedPreferences,
     bool resetOnError = true,
     bool migrateOnAlgorithmChange = true,
     bool migrateWithBackup = false,
@@ -87,6 +101,8 @@ class AndroidOptions extends Options {
     bool requireBiometricConfirmation = true,
     LegacyEncryptedPrefsRecovery legacyEncryptedPrefsRecovery =
         LegacyEncryptedPrefsRecovery.emptyStoreOnly,
+    @Deprecated('Use storageNamespace with the same name instead.')
+    this.sharedPreferencesName,
     this.preferencesKeyPrefix,
     this.storageNamespace,
     this.biometricPromptTitle,
@@ -118,6 +134,8 @@ class AndroidOptions extends Options {
   /// - When enforceBiometrics=false, gracefully degrades if biometrics
   ///   unavailable
   const AndroidOptions.biometric({
+    @Deprecated('Remove it. Existing data is migrated automatically.')
+    bool? encryptedSharedPreferences,
     bool resetOnError = true,
     bool migrateOnAlgorithmChange = true,
     bool migrateWithBackup = false,
@@ -128,6 +146,8 @@ class AndroidOptions extends Options {
     bool requireBiometricConfirmation = true,
     LegacyEncryptedPrefsRecovery legacyEncryptedPrefsRecovery =
         LegacyEncryptedPrefsRecovery.emptyStoreOnly,
+    @Deprecated('Use storageNamespace with the same name instead.')
+    this.sharedPreferencesName,
     this.preferencesKeyPrefix,
     this.storageNamespace,
     this.biometricPromptTitle,
@@ -248,6 +268,14 @@ class AndroidOptions extends Options {
   /// Defaults to [LegacyEncryptedPrefsRecovery.emptyStoreOnly].
   final LegacyEncryptedPrefsRecovery _legacyEncryptedPrefsRecovery;
 
+  /// The name of the SharedPreferences file with the data.
+  ///
+  /// Only the data is separate: the keys are shared with other instances.
+  /// The same name as [storageNamespace] opens the same data and separates the
+  /// keys too. If both are set, [storageNamespace] is used.
+  @Deprecated('Use storageNamespace with the same name instead.')
+  final String? sharedPreferencesName;
+
   /// The prefix for a shared preference key. The prefix is used to make sure
   /// the key is unique to your application. An underscore (_) is added to the
   /// end of the prefix automatically. If not provided, a default prefix will
@@ -278,8 +306,8 @@ class AndroidOptions extends Options {
   /// delete the old ones. Do that on Android only, because on other platforms
   /// both are the same store. The README has an example.
   ///
-  /// The `sharedPreferencesName` that was removed in v11 is the exception: the
-  /// same name as [storageNamespace] opens the same data.
+  /// The deprecated [sharedPreferencesName] is the exception: the same name as
+  /// [storageNamespace] opens the same data.
   final String? storageNamespace;
 
   /// The title shown in the biometric authentication prompt.
@@ -305,11 +333,17 @@ class AndroidOptions extends Options {
     'migrateWithBackup': '$_migrateWithBackup',
     'enforceBiometrics': '$_enforceBiometrics',
     'requireBiometricsPerOperation': '$_requireBiometricsPerOperation',
-    'keyCipherAlgorithm': _keyCipherAlgorithm.name,
-    'storageCipherAlgorithm': _storageCipherAlgorithm.name,
+    'keyCipherAlgorithm': switch (_keyCipherAlgorithm) {
+      KeyCipherAlgorithm.AES_GCM_NoPadding => 'AES_GCM_NoPadding',
+      KeyCipherAlgorithm.RSA_ECB_OAEPwithSHA_256andMGF1Padding ||
+      KeyCipherAlgorithm.RSA_ECB_PKCS1Padding =>
+        'RSA_ECB_OAEPwithSHA_256andMGF1Padding',
+    },
+    'storageCipherAlgorithm': StorageCipherAlgorithm.AES_GCM_NoPadding.name,
     'biometricType': _biometricType.name,
     'requireBiometricConfirmation': '$_requireBiometricConfirmation',
     'legacyEncryptedPrefsRecovery': _legacyEncryptedPrefsRecovery.name,
+    'sharedPreferencesName': ?sharedPreferencesName,
     'preferencesKeyPrefix': preferencesKeyPrefix ?? '',
     'storageNamespace': storageNamespace ?? '',
     'biometricPromptTitle': biometricPromptTitle ?? 'Authenticate to access',
@@ -320,6 +354,8 @@ class AndroidOptions extends Options {
 
   /// Creates a copy of this AndroidOptions with the given fields replaced.
   AndroidOptions copyWith({
+    @Deprecated('Remove it. Existing data is migrated automatically.')
+    bool? encryptedSharedPreferences,
     bool? resetOnError,
     bool? migrateOnAlgorithmChange,
     bool? migrateWithBackup,
@@ -330,6 +366,8 @@ class AndroidOptions extends Options {
     AndroidBiometricType? biometricType,
     bool? requireBiometricConfirmation,
     LegacyEncryptedPrefsRecovery? legacyEncryptedPrefsRecovery,
+    @Deprecated('Use storageNamespace with the same name instead.')
+    String? sharedPreferencesName,
     String? preferencesKeyPrefix,
     String? storageNamespace,
     String? biometricPromptTitle,
@@ -350,6 +388,7 @@ class AndroidOptions extends Options {
         requireBiometricConfirmation ?? _requireBiometricConfirmation,
     legacyEncryptedPrefsRecovery:
         legacyEncryptedPrefsRecovery ?? _legacyEncryptedPrefsRecovery,
+    sharedPreferencesName: sharedPreferencesName ?? this.sharedPreferencesName,
     preferencesKeyPrefix: preferencesKeyPrefix ?? this.preferencesKeyPrefix,
     storageNamespace: storageNamespace ?? this.storageNamespace,
     biometricPromptTitle: biometricPromptTitle ?? this.biometricPromptTitle,

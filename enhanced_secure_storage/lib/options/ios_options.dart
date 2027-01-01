@@ -34,4 +34,29 @@ class IOSOptions extends AppleOptions {
   Map<String, String> toMap() => <String, String>{
     ...super.toMap(),
   };
+
+  /// Creates a copy of these options with the given fields replaced.
+  IOSOptions copyWith({
+    String? groupId,
+    String? accountName,
+    KeychainAccessibility? accessibility,
+    bool? synchronizable,
+  }) => IOSOptions(
+    accountName: accountName ?? this.accountName,
+    groupId: groupId ?? this.groupId,
+    accessibility: accessibility ?? this.accessibility,
+    synchronizable: synchronizable ?? this.synchronizable,
+    label: label,
+    description: description,
+    comment: comment,
+    isInvisible: isInvisible,
+    isNegative: isNegative,
+    creationDate: creationDate,
+    lastModifiedDate: lastModifiedDate,
+    resultLimit: resultLimit,
+    shouldReturnPersistentReference: shouldReturnPersistentReference,
+    authenticationUIBehavior: authenticationUIBehavior,
+    accessControlFlags: accessControlFlags,
+    useSecureEnclave: useSecureEnclave,
+  );
 }

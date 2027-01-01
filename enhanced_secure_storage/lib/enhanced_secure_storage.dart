@@ -77,7 +77,10 @@ class FlutterSecureStorage {
   /// Configures secure storage behavior for macOS devices.
   final AppleOptions mOptions;
 
-  static const _unsupportedPlatform = 'unsupported_platform';
+  /// The message of the [UnsupportedError] on other platforms.
+  // The name that version 9 used.
+  // ignore: constant_identifier_names
+  static const UNSUPPORTED_PLATFORM = 'unsupported_platform';
 
   FlutterSecureStoragePlatform get _platform =>
       FlutterSecureStoragePlatform.instance;
@@ -371,7 +374,7 @@ class FlutterSecureStorage {
     } else if (defaultTargetPlatform == TargetPlatform.macOS) {
       return mOptions?.params ?? this.mOptions.params;
     } else {
-      throw UnsupportedError(_unsupportedPlatform);
+      throw UnsupportedError(UNSUPPORTED_PLATFORM);
     }
   }
 
