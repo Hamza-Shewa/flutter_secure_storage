@@ -178,6 +178,9 @@ jobs:
           path: ~/.m2/repository/org/robolectric
           key: robolectric-${{ hashFiles('enhanced_secure_storage/android/build.gradle') }}
 
+      - name: Download Robolectric Android Images
+        run: bash .github/scripts/fetch_robolectric_images.sh
+
       - name: Run Android Unit Tests with Coverage
         working-directory: enhanced_secure_storage/example/android
         run: ./gradlew :enhanced_secure_storage:jacocoTestReport
