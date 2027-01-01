@@ -123,20 +123,20 @@ jobs:
         run: flutter pub get
 
       - name: Run Unit Tests with Coverage
-        working-directory: flutter_secure_storage
+        working-directory: enhanced_secure_storage
         run: flutter test --coverage
 
       - name: Upload Coverage Report
         uses: actions/upload-artifact@v7
         with:
           name: coverage-report
-          path: flutter_secure_storage/coverage/lcov.info
+          path: enhanced_secure_storage/coverage/lcov.info
 
       - name: Upload Flutter Coverage to Codecov
         uses: codecov/codecov-action@v7
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
-          files: flutter_secure_storage/coverage/lcov.info
+          files: enhanced_secure_storage/coverage/lcov.info
           flags: flutter
           name: codecov-flutter
           fail_ci_if_error: false
@@ -167,18 +167,18 @@ jobs:
         run: flutter pub get
 
       - name: Build Example App (generates native build files)
-        working-directory: flutter_secure_storage/example
+        working-directory: enhanced_secure_storage/example
         run: flutter build apk --debug
 
       - name: Run Android Unit Tests with Coverage
-        working-directory: flutter_secure_storage/example/android
-        run: ./gradlew :flutter_secure_storage:jacocoTestReport
+        working-directory: enhanced_secure_storage/example/android
+        run: ./gradlew :enhanced_secure_storage:jacocoTestReport
 
       - name: Upload Android Coverage to Codecov
         uses: codecov/codecov-action@v7
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
-          files: flutter_secure_storage/android/build/reports/jacoco/jacocoTestReport/jacocoTestReport.xml
+          files: enhanced_secure_storage/android/build/reports/jacoco/jacocoTestReport/jacocoTestReport.xml
           flags: android
           name: codecov-android
           fail_ci_if_error: false
@@ -203,7 +203,7 @@ jobs:
         run: flutter pub get
 
       - name: Run Web Unit Tests
-        working-directory: flutter_secure_storage_web
+        working-directory: enhanced_secure_storage_web
         run: flutter test --platform chrome
 
   unit_tests_windows:
@@ -226,14 +226,14 @@ jobs:
         run: flutter pub get
 
       - name: Run Windows Unit Tests with Coverage
-        working-directory: flutter_secure_storage_windows
+        working-directory: enhanced_secure_storage_windows
         run: flutter test --coverage
 
       - name: Upload Windows Coverage to Codecov
         uses: codecov/codecov-action@v7
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
-          files: flutter_secure_storage_windows/coverage/lcov.info
+          files: enhanced_secure_storage_windows/coverage/lcov.info
           flags: windows
           name: codecov-windows
           fail_ci_if_error: false
@@ -265,14 +265,14 @@ jobs:
         run: melos bootstrap
 
       - name: Build Windows Example and Native Tests
-        working-directory: flutter_secure_storage/example
+        working-directory: enhanced_secure_storage/example
         run: flutter build windows --debug
 
       - name: Run Native Windows Tests
-        working-directory: flutter_secure_storage/example
+        working-directory: enhanced_secure_storage/example
         shell: pwsh
         run: |
-          ctest --test-dir build/windows/x64/plugins/flutter_secure_storage_windows `
+          ctest --test-dir build/windows/x64/plugins/enhanced_secure_storage_windows `
             --output-on-failure `
             -C Debug
 
@@ -303,11 +303,11 @@ jobs:
         run: melos bootstrap
 
       - name: Build Windows Example App
-        working-directory: flutter_secure_storage/example
+        working-directory: enhanced_secure_storage/example
         run: flutter build windows --debug
 
       - name: Run Windows Integration Tests
-        working-directory: flutter_secure_storage/example
+        working-directory: enhanced_secure_storage/example
         run: flutter test integration_test/windows_test.dart -d windows
 
   native_tests_linux:
@@ -342,7 +342,7 @@ jobs:
         run: melos bootstrap
 
       - name: Build Linux Example and Native Tests
-        working-directory: flutter_secure_storage/example
+        working-directory: enhanced_secure_storage/example
         run: flutter build linux --debug
 
       - name: Start D-Bus Session and Unlock Keyring
@@ -353,7 +353,7 @@ jobs:
           echo "" | gnome-keyring-daemon --unlock --daemonize --components=secrets
 
       - name: Run Native Linux Tests
-        working-directory: flutter_secure_storage/example/build/linux/x64/debug/plugins/flutter_secure_storage_linux
+        working-directory: enhanced_secure_storage/example/build/linux/x64/debug/plugins/enhanced_secure_storage_linux
         run: ctest --output-on-failure
 
       # These two steps put a real xdg-dbus-proxy (the same D-Bus filter
@@ -361,7 +361,7 @@ jobs:
       # to verify secretServiceOnSessionBus() reads the sandbox's own
       # NameHasOwner filtering correctly rather than trusting it by assumption.
       - name: Verify Secret Service Detection Under a Denying Sandbox Proxy
-        working-directory: flutter_secure_storage/example/build/linux/x64/debug/plugins/flutter_secure_storage_linux
+        working-directory: enhanced_secure_storage/example/build/linux/x64/debug/plugins/enhanced_secure_storage_linux
         run: |
           rm -f /tmp/fss-sandbox-deny.sock
           xdg-dbus-proxy "$DBUS_SESSION_BUS_ADDRESS" /tmp/fss-sandbox-deny.sock --filter &
@@ -373,7 +373,7 @@ jobs:
           kill "$proxy_pid"
 
       - name: Verify Secret Service Detection Under an Allowing Sandbox Proxy
-        working-directory: flutter_secure_storage/example/build/linux/x64/debug/plugins/flutter_secure_storage_linux
+        working-directory: enhanced_secure_storage/example/build/linux/x64/debug/plugins/enhanced_secure_storage_linux
         run: |
           rm -f /tmp/fss-sandbox-allow.sock
           xdg-dbus-proxy "$DBUS_SESSION_BUS_ADDRESS" /tmp/fss-sandbox-allow.sock \
@@ -441,7 +441,7 @@ jobs:
           env DISPLAY= dbus-update-activation-environment DISPLAY
 
       - name: Run Linux Missing-Collection Integration Tests
-        working-directory: flutter_secure_storage/example
+        working-directory: enhanced_secure_storage/example
         run: xvfb-run flutter test integration_test/linux_missing_default_collection_test.dart -d linux
 
       - name: Verify Missing-Collection Operations Did Not Create a Collection
@@ -467,11 +467,11 @@ jobs:
         run: echo "" | gnome-keyring-daemon --unlock --replace --components=secrets
 
       - name: Run Linux Integration Tests
-        working-directory: flutter_secure_storage/example
+        working-directory: enhanced_secure_storage/example
         run: xvfb-run flutter test integration_test/linux_test.dart -d linux
 
       - name: Run Linux Nonmatching-Secret Integration Tests
-        working-directory: flutter_secure_storage/example
+        working-directory: enhanced_secure_storage/example
         run: |
           service=/org/freedesktop/secrets
           fixture_attr=fss-test-fixture
@@ -578,14 +578,14 @@ jobs:
           env DISPLAY= dbus-update-activation-environment DISPLAY
 
       - name: Run Linux Locked-Keyring Integration Tests
-        working-directory: flutter_secure_storage/example
+        working-directory: enhanced_secure_storage/example
         run: xvfb-run flutter test integration_test/linux_locked_keyring_test.dart -d linux
 
       - name: Unlock Keyring After Locked-Keyring Tests
         run: echo "" | gnome-keyring-daemon --unlock --replace --components=secrets
 
       - name: Run Linux Orphaned-Collection Integration Tests
-        working-directory: flutter_secure_storage/example
+        working-directory: enhanced_secure_storage/example
         run: |
           service=/org/freedesktop/secrets
           login_call=$(gdbus call --session \
@@ -658,7 +658,7 @@ jobs:
 #        uses: gradle/actions/setup-gradle@v5
 
       - name: Pre-build APK
-        working-directory: flutter_secure_storage/example
+        working-directory: enhanced_secure_storage/example
         run: flutter build apk --debug
 
       - name: Cache AVD
@@ -704,7 +704,7 @@ jobs:
             sleep 2;
             pkill -SIGKILL crashpad_handler || true;
             exit $test_exit_code
-          working-directory: flutter_secure_storage/example
+          working-directory: enhanced_secure_storage/example
 
       # Retry once in case the run still fails for unrelated infra reasons.
       - name: Run Integration Tests (retry)
@@ -724,7 +724,7 @@ jobs:
             sleep 2;
             pkill -SIGKILL crashpad_handler || true;
             exit $test_exit_code
-          working-directory: flutter_secure_storage/example
+          working-directory: enhanced_secure_storage/example
 
   integration_tests_web:
     name: Web Integration Tests
@@ -752,7 +752,7 @@ jobs:
         run: flutter pub get
 
       - name: Run Web Integration Tests
-        working-directory: flutter_secure_storage/example
+        working-directory: enhanced_secure_storage/example
         run: |
           flutter drive \
             --driver=test_driver/app_test_test.dart \
@@ -774,7 +774,7 @@ jobs:
           swiftc -typecheck \
             -target arm64-apple-ios12.0 \
             -sdk "$(xcrun --sdk iphoneos --show-sdk-path)" \
-            flutter_secure_storage_darwin/darwin/flutter_secure_storage_darwin/Sources/flutter_secure_storage_darwin/FlutterSecureStorage.swift
+            enhanced_secure_storage_darwin/darwin/enhanced_secure_storage_darwin/Sources/enhanced_secure_storage_darwin/FlutterSecureStorage.swift
 
       - name: Typecheck Swift against latest iOS SDK
         run: |
@@ -783,7 +783,7 @@ jobs:
           swiftc -typecheck \
             -target "arm64-apple-ios${SDK_VERSION}" \
             -sdk "$SDK_PATH" \
-            flutter_secure_storage_darwin/darwin/flutter_secure_storage_darwin/Sources/flutter_secure_storage_darwin/FlutterSecureStorage.swift
+            enhanced_secure_storage_darwin/darwin/enhanced_secure_storage_darwin/Sources/enhanced_secure_storage_darwin/FlutterSecureStorage.swift
 
   native_tests_darwin:
     name: Darwin Native Tests
@@ -808,11 +808,11 @@ jobs:
         run: melos bootstrap
 
       - name: Configure macOS Project
-        working-directory: flutter_secure_storage/example
+        working-directory: enhanced_secure_storage/example
         run: flutter build macos --config-only --no-pub
 
       - name: Run Darwin Native Tests
-        working-directory: flutter_secure_storage/example/macos
+        working-directory: enhanced_secure_storage/example/macos
         run: |
           xcodebuild test \
             -workspace Runner.xcworkspace \
@@ -864,4 +864,4 @@ jobs:
         with:
           timeout_minutes: 5
           max_attempts: 3
-          command: cd flutter_secure_storage/example && flutter test integration_test/app_test.dart -d "$DEVICE_ID" --verbose --dart-define=IS_SIMULATOR=true
+          command: cd enhanced_secure_storage/example && flutter test integration_test/app_test.dart -d "$DEVICE_ID" --verbose --dart-define=IS_SIMULATOR=true

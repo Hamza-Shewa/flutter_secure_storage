@@ -1,0 +1,21 @@
+name: enhanced_secure_storage_platform_interface
+description: A common platform interface for the enhanced_secure_storage plugin.
+repository: https://github.com/Hamza-Shewa/flutter_secure_storage/tree/develop/enhanced_secure_storage_platform_interface
+issue_tracker: https://github.com/Hamza-Shewa/flutter_secure_storage/issues
+version: 1.0.0-beta.1
+resolution: workspace
+
+environment:
+  sdk: '>=3.5.0 <4.0.0'
+  flutter: '>=3.19.0'
+
+dependencies:
+  flutter:
+    sdk: flutter
+  plugin_platform_interface: ^2.1.8
+
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+  mockito: ^5.6.4
+  very_good_analysis: ^10.0.0

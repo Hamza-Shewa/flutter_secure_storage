@@ -18,23 +18,23 @@
     { "type": "chore", "section": "Miscellaneous Chores", "hidden": true }
   ],
   "packages": {
-    "flutter_secure_storage": {
-      "component": "flutter_secure_storage"
+    "enhanced_secure_storage": {
+      "component": "enhanced_secure_storage"
     },
-    "flutter_secure_storage_platform_interface": {
-      "component": "flutter_secure_storage_platform_interface"
+    "enhanced_secure_storage_platform_interface": {
+      "component": "enhanced_secure_storage_platform_interface"
     },
-    "flutter_secure_storage_darwin": {
-      "component": "flutter_secure_storage_darwin"
+    "enhanced_secure_storage_darwin": {
+      "component": "enhanced_secure_storage_darwin"
     },
-    "flutter_secure_storage_linux": {
-      "component": "flutter_secure_storage_linux"
+    "enhanced_secure_storage_linux": {
+      "component": "enhanced_secure_storage_linux"
     },
-    "flutter_secure_storage_web": {
-      "component": "flutter_secure_storage_web"
+    "enhanced_secure_storage_web": {
+      "component": "enhanced_secure_storage_web"
     },
-    "flutter_secure_storage_windows": {
-      "component": "flutter_secure_storage_windows"
+    "enhanced_secure_storage_windows": {
+      "component": "enhanced_secure_storage_windows"
     }
   }
 }
