@@ -8,12 +8,12 @@ name: Publish to pub.dev
 on:
   push:
     tags:
-      - "flutter_secure_storage-v*"
-      - "flutter_secure_storage_platform_interface-v*"
-      - "flutter_secure_storage_darwin-v*"
-      - "flutter_secure_storage_linux-v*"
-      - "flutter_secure_storage_web-v*"
-      - "flutter_secure_storage_windows-v*"
+      - "enhanced_secure_storage-v*"
+      - "enhanced_secure_storage_platform_interface-v*"
+      - "enhanced_secure_storage_darwin-v*"
+      - "enhanced_secure_storage_linux-v*"
+      - "enhanced_secure_storage_web-v*"
+      - "enhanced_secure_storage_windows-v*"
 
 jobs:
   publish:

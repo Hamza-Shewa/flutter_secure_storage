@@ -1,0 +1,57 @@
+name: enhanced_secure_storage
+description: Secure storage for Flutter. A community fork of flutter_secure_storage that reads and migrates data written by its versions 9, 10 and 11.
+version: 1.0.0-beta.1
+repository: https://github.com/Hamza-Shewa/flutter_secure_storage/tree/develop/enhanced_secure_storage
+issue_tracker: https://github.com/Hamza-Shewa/flutter_secure_storage/issues
+resolution: workspace
+
+environment:
+  sdk: '>=3.8.0 <4.0.0'
+  flutter: '>=3.19.0'
+
+flutter:
+  plugin:
+    platforms:
+      android:
+        package: io.github.hamzashewa.enhancedsecurestorage
+        pluginClass: EnhancedSecureStoragePlugin
+      ios:
+        default_package: enhanced_secure_storage_darwin
+      macos:
+        default_package: enhanced_secure_storage_darwin
+      linux:
+        default_package: enhanced_secure_storage_linux
+      web:
+        default_package: enhanced_secure_storage_web
+      windows:
+        default_package: enhanced_secure_storage_windows
+
+dependencies:
+  # The design on https://flutter.dev/go/federated-plugins was to leave
+  # implementation constraints as "any". We cannot do it right now as it fails pub publish
+  # validation, so we set a ^ constraint.
+  # https://github.com/flutter/flutter/issues/46264
+  enhanced_secure_storage_darwin: ^1.0.0-beta.1
+  enhanced_secure_storage_linux: ^1.0.0-beta.1
+  enhanced_secure_storage_platform_interface: ^1.0.0-beta.1
+  enhanced_secure_storage_web: ^1.0.0-beta.1
+  enhanced_secure_storage_windows: ^1.0.0-beta.1
+  flutter:
+    sdk: flutter
+  meta: ^1.16.0
+
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+  mocktail: ^1.0.5
+  plugin_platform_interface: ^2.1.8
+  very_good_analysis: ^10.0.0
+
+# We need to manually declare supported platforms, because pub.dev won't find them.
+platforms:
+  android:
+  ios:
+  linux:
+  macos:
+  web:
+  windows:

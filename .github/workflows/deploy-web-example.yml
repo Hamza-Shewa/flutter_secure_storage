@@ -4,10 +4,10 @@ on:
   push:
     branches: [develop]
     paths:
-      - "flutter_secure_storage/example/**"
-      - "flutter_secure_storage/lib/**"
-      - "flutter_secure_storage_platform_interface/**"
-      - "flutter_secure_storage_web/**"
+      - "enhanced_secure_storage/example/**"
+      - "enhanced_secure_storage/lib/**"
+      - "enhanced_secure_storage_platform_interface/**"
+      - "enhanced_secure_storage_web/**"
       - ".github/workflows/deploy-web-example.yml"
   workflow_dispatch:
 
@@ -40,7 +40,7 @@ jobs:
         run: flutter pub get
 
       - name: Build Web Example
-        working-directory: flutter_secure_storage/example
+        working-directory: enhanced_secure_storage/example
         run: flutter build web --release --base-href /flutter_secure_storage/
 
       - name: Setup Pages
@@ -49,7 +49,7 @@ jobs:
       - name: Upload Pages Artifact
         uses: actions/upload-pages-artifact@v5
         with:
-          path: flutter_secure_storage/example/build/web
+          path: enhanced_secure_storage/example/build/web
 
   deploy:
     name: Deploy to GitHub Pages

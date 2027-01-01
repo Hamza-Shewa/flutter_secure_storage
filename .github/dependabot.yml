@@ -15,7 +15,7 @@ updates:
       include: scope
 
   - package-ecosystem: gradle
-    directory: /flutter_secure_storage/android
+    directory: /enhanced_secure_storage/android
     schedule:
       interval: weekly
     cooldown:
@@ -24,7 +24,7 @@ updates:
       prefix: deps
 
   - package-ecosystem: gradle
-    directory: /flutter_secure_storage/example/android
+    directory: /enhanced_secure_storage/example/android
     schedule:
       interval: weekly
     cooldown:
@@ -38,7 +38,7 @@ updates:
       include: scope
 
   - package-ecosystem: pub
-    directory: /flutter_secure_storage
+    directory: /enhanced_secure_storage
     schedule:
       interval: weekly
     cooldown:
@@ -48,7 +48,7 @@ updates:
       prefix-development: chore
 
   - package-ecosystem: pub
-    directory: /flutter_secure_storage_platform_interface
+    directory: /enhanced_secure_storage_platform_interface
     schedule:
       interval: weekly
     cooldown:
@@ -58,7 +58,7 @@ updates:
       prefix-development: chore
 
   - package-ecosystem: pub
-    directory: /flutter_secure_storage_darwin
+    directory: /enhanced_secure_storage_darwin
     schedule:
       interval: weekly
     cooldown:
@@ -68,7 +68,7 @@ updates:
       prefix-development: chore
 
   - package-ecosystem: pub
-    directory: /flutter_secure_storage_linux
+    directory: /enhanced_secure_storage_linux
     schedule:
       interval: weekly
     cooldown:
@@ -78,7 +78,7 @@ updates:
       prefix-development: chore
 
   - package-ecosystem: pub
-    directory: /flutter_secure_storage_web
+    directory: /enhanced_secure_storage_web
     schedule:
       interval: weekly
     cooldown:
@@ -88,7 +88,7 @@ updates:
       prefix-development: chore
 
   - package-ecosystem: pub
-    directory: /flutter_secure_storage_windows
+    directory: /enhanced_secure_storage_windows
     schedule:
       interval: weekly
     cooldown:
@@ -98,7 +98,7 @@ updates:
       prefix-development: chore
 
   - package-ecosystem: pub
-    directory: /flutter_secure_storage/example
+    directory: /enhanced_secure_storage/example
     schedule:
       interval: weekly
     cooldown:
@@ -112,7 +112,7 @@ updates:
       include: scope
 
   - package-ecosystem: pub
-    directory: /flutter_secure_storage_windows/example
+    directory: /enhanced_secure_storage_windows/example
     schedule:
       interval: weekly
     cooldown:

@@ -1,0 +1,249 @@
+part of '../enhanced_secure_storage.dart';
+
+/// KeyChain accessibility attributes as defined here:
+/// https://developer.apple.com/documentation/security/ksecattraccessible?language=objc
+enum KeychainAccessibility {
+  /// The data in the keychain can only be accessed when the device
+  /// is unlocked. Only available if a passcode is set on the device.
+  /// Items with this attribute do not migrate to a new device.
+  passcode,
+
+  /// The data in the keychain item can be accessed only while the
+  /// device is unlocked by the user.
+  unlocked,
+
+  /// The data in the keychain item can be accessed only while the
+  /// device is unlocked by the user.
+  /// Items with this attribute do not migrate to a new device.
+  // ignore: constant_identifier_names
+  unlocked_this_device,
+
+  /// The data in the keychain item cannot be accessed after a
+  /// restart until the device has been unlocked once by the user.
+  // ignore: constant_identifier_names
+  first_unlock,
+
+  /// The data in the keychain item cannot be accessed after a
+  /// restart until the device has been unlocked once by the user.
+  /// Items with this attribute do not migrate to a new device.
+  // ignore: constant_identifier_names
+  first_unlock_this_device,
+}
+
+/// Keychain access control flags that define security conditions for accessing
+/// items. These flags can be combined to create complex access control
+/// policies.
+enum AccessControlFlag {
+  /// Constraint to access an item with a passcode.
+  devicePasscode,
+
+  /// Constraint to access an item with biometrics (Touch ID/Face ID).
+  biometryAny,
+
+  /// Constraint to access an item with the currently enrolled biometrics.
+  biometryCurrentSet,
+
+  /// Constraint to access an item with either biometry or passcode.
+  userPresence,
+
+  /// Constraint to access an item with a paired Apple Watch.
+  /// Needs iOS 18 or macOS 10.15. On older versions a write fails.
+  watch,
+
+  /// Combine multiple constraints with an OR operation.
+  or,
+
+  /// Combine multiple constraints with an AND operation.
+  and,
+
+  /// Use an application-provided password for encryption.
+  applicationPassword,
+
+  /// Enable private key usage for signing operations.
+  privateKeyUsage,
+}
+
+/// Specific options for Apple platform.
+abstract class AppleOptions extends Options {
+  /// Creates an instance of `AppleOptions` with configurable parameters
+  /// for keychain access and storage behavior.
+  const AppleOptions({
+    this.accountName = AppleOptions.defaultAccountName,
+    this.groupId,
+    this.accessibility = KeychainAccessibility.unlocked,
+    this.synchronizable = false,
+    this.label,
+    this.description,
+    this.comment,
+    this.isInvisible,
+    this.isNegative,
+    this.creationDate,
+    this.lastModifiedDate,
+    this.resultLimit,
+    this.shouldReturnPersistentReference,
+    this.authenticationUIBehavior,
+    this.accessControlFlags = const [],
+    this.useSecureEnclave = false,
+  });
+
+  /// The default account name associated with the keychain items.
+  static const defaultAccountName = 'flutter_secure_storage_service';
+
+  /// `kSecAttrService`: **Shared**.
+  /// Represents the service or application name associated with the item.
+  /// Typically used to group related keychain items.
+  final String? accountName;
+
+  /// `kSecAttrAccessGroup`: **Shared**.
+  /// Specifies the app group for shared access. Allows multiple apps in the
+  /// same app group to access the item.
+  ///
+  /// Note for macOS: this only applies when
+  /// `MacOsOptions.usesDataProtectionKeychain` is true (the default), and is
+  /// ignored otherwise. The group must be listed in the app's
+  /// `keychain-access-groups` entitlement.
+  final String? groupId;
+
+  /// `kSecAttrAccessible`: **Shared**.
+  /// Defines the accessibility level of the keychain item. Controls when the
+  /// item is accessible
+  /// (e.g., when the device is unlocked or after first unlock).
+  final KeychainAccessibility? accessibility;
+
+  /// `kSecAttrSynchronizable`: **Shared**.
+  /// Indicates whether the keychain item should be synchronized with iCloud.
+  /// `true` enables synchronization, `false` disables it.
+  ///
+  /// The synchronized and the local item are separate items. Writing with
+  /// `false` does not remove a copy that was synchronized earlier.
+  ///
+  /// Items with [accessControlFlags] cannot sync: combining the two makes a
+  /// write fail. With [useSecureEnclave] this option is ignored.
+  final bool synchronizable;
+
+  /// `kSecAttrLabel`: **Unique**.
+  /// A user-visible label for the keychain item. Helps identify the item in
+  /// keychain management tools.
+  final String? label;
+
+  /// `kSecAttrDescription`: **Shared or Unique**.
+  /// A description of the keychain item. Can describe a category of items
+  /// (shared) or be specific to a single item.
+  final String? description;
+
+  /// `kSecAttrComment`: **Shared or Unique**.
+  /// A comment associated with the keychain item. Often used for metadata or
+  /// debugging information.
+  final String? comment;
+
+  /// `kSecAttrIsInvisible`: **Shared or Unique**.
+  /// Indicates whether the keychain item is hidden from user-visible lists.
+  /// Can apply to all items in a category (shared) or specific items (unique).
+  final bool? isInvisible;
+
+  /// `kSecAttrIsNegative`: **Unique**.
+  /// Indicates whether the item is a placeholder or a negative entry.
+  /// Typically unique to individual keychain items.
+  final bool? isNegative;
+
+  /// `kSecAttrCreationDate`: **Unique**.
+  /// Has no effect: the system sets the creation date of an item, and this
+  /// value is not used.
+  final DateTime? creationDate;
+
+  /// `kSecAttrModificationDate`: **Unique**.
+  /// Has no effect: the system sets the modification date of an item, and this
+  /// value is not used.
+  final DateTime? lastModifiedDate;
+
+  /// `kSecMatchLimit`: **Action-Specific**.
+  /// Has no effect: `readAll` always returns all items.
+  final int? resultLimit;
+
+  /// `kSecReturnPersistentRef`: **Action-Specific**.
+  /// Has no effect: a persistent reference is binary data, which this plugin's
+  /// string based API cannot return. Reads always return the stored value.
+  final bool? shouldReturnPersistentReference;
+
+  /// `kSecUseAuthenticationUI`: **Shared**.
+  /// Controls how authentication UI is presented during secure operations.
+  /// Determines whether authentication prompts are displayed to the user.
+  final String? authenticationUIBehavior;
+
+  /// Keychain access control flags define security conditions for accessing
+  /// items. These flags can be combined to create custom security policies.
+  ///
+  /// ### Using Logical Operators:
+  /// - Use `AccessControlFlag.or` to allow access if **any** of the specified
+  ///   conditions are met.
+  /// - Use `AccessControlFlag.and` to require that **all** specified conditions
+  ///   are met.
+  ///
+  /// **Rules for Combining Flags:**
+  /// - Only one logical operator (`or` or `and`) can be used per combination.
+  /// - Logical operators should be placed after the security constraints.
+  ///
+  /// **Supported Flags:**
+  /// - `userPresence`: Requires user authentication via biometrics or passcode.
+  /// - `biometryAny`: Allows access with any enrolled biometrics.
+  /// - `biometryCurrentSet`: Requires currently enrolled biometrics.
+  /// - `devicePasscode`: Requires device passcode authentication.
+  /// - `watch`: Allows access with a paired Apple Watch (iOS 18, macOS 10.15).
+  /// - `privateKeyUsage`: Enables use of a private key for signing operations.
+  /// - `applicationPassword`: Uses an app-defined password for encryption.
+  ///
+  /// **Restrictions:**
+  /// - A write fails, and stores nothing, when the flags cannot be applied,
+  ///   when [synchronizable] is true, or on macOS when
+  ///   `MacOsOptions.usesDataProtectionKeychain` is false.
+  /// - Items that were stored without flags, or with other flags, get the
+  ///   configured flags the next time they are written.
+  /// - Face ID needs `NSFaceIDUsageDescription` in the iOS app's `Info.plist`.
+  ///
+  final List<AccessControlFlag> accessControlFlags;
+
+  /// When true, opts into Secure Enclave–backed protection on iOS/macOS.
+  ///
+  /// Behavior:
+  /// - Data is encrypted with a per-item AES key that is wrapped by an
+  ///   Enclave-backed private key. Access is gated by [accessControlFlags]
+  ///   (e.g. Face ID/Touch ID/passcode via `userPresence`).
+  /// - Without [accessControlFlags], `userPresence` is used.
+  /// - If the device or simulator has no Secure Enclave, the value is stored in
+  ///   the standard Keychain instead, still protected by the same access
+  ///   control flags.
+  /// - A value that cannot be decrypted, for example because the Enclave key
+  ///   was lost, results in an error and not in `null`.
+  /// - Values stored without this option stay readable, and are encrypted the
+  ///   next time they are written.
+  /// - iCloud Keychain sync ([synchronizable]) is ignored when using Enclave
+  ///   since keys are device-bound.
+  /// - On macOS, `MacOsOptions.usesDataProtectionKeychain` must be true.
+  final bool useSecureEnclave;
+
+  @override
+  Map<String, String> toMap() => <String, String>{
+    'accountName': ?accountName,
+    'groupId': ?groupId,
+    if (accessibility != null) 'accessibility': accessibility!.name,
+    'label': ?label,
+    'description': ?description,
+    'comment': ?comment,
+    'synchronizable': '$synchronizable',
+    if (isInvisible != null) 'isInvisible': '$isInvisible',
+    if (isNegative != null) 'isNegative': '$isNegative',
+    if (creationDate != null) 'creationDate': creationDate!.toIso8601String(),
+    if (lastModifiedDate != null)
+      'lastModifiedDate': lastModifiedDate!.toIso8601String(),
+    if (resultLimit != null) 'resultLimit': resultLimit!.toString(),
+    if (shouldReturnPersistentReference != null)
+      'shouldReturnPersistentReference': '$shouldReturnPersistentReference',
+    'authenticationUIBehavior': ?authenticationUIBehavior,
+    if (accessControlFlags.isNotEmpty)
+      'accessControlFlags': accessControlFlags
+          .map((e) => e.name)
+          .toList()
+          .toString(),
+    'useSecureEnclave': '$useSecureEnclave',
+  };
+}
