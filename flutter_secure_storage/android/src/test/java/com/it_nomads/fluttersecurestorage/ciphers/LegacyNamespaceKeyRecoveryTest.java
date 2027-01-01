@@ -26,6 +26,7 @@ import static org.junit.Assert.assertArrayEquals;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNull;
+import static org.junit.Assert.assertThrows;
 import static org.junit.Assert.assertTrue;
 import static org.junit.Assert.fail;
 
@@ -106,7 +107,7 @@ public class LegacyNamespaceKeyRecoveryTest {
                 .commit();
     }
 
-    private boolean run(FlutterSecureStorageConfig config) {
+    private boolean run(FlutterSecureStorageConfig config) throws Exception {
         return LegacyNamespaceKeyRecovery.recoverIfNeeded(context, config, fakeProvider);
     }
 
@@ -130,7 +131,7 @@ public class LegacyNamespaceKeyRecoveryTest {
     }
 
     @Test
-    public void recoverDoesNothingWhenPlainKeyAlreadyPresent() {
+    public void recoverDoesNothingWhenPlainKeyAlreadyPresent() throws Exception {
         storeKey(plainKeyPrefs, "existing");
         storeKey(namespacedKeyPrefs, SAMPLE_KEY_BASE64);
         storeData();
@@ -140,7 +141,7 @@ public class LegacyNamespaceKeyRecoveryTest {
     }
 
     @Test
-    public void recoverDoesNothingWithoutNamespacedKey() {
+    public void recoverDoesNothingWithoutNamespacedKey() throws Exception {
         storeData();
 
         assertFalse(run(plainConfig()));
@@ -163,7 +164,7 @@ public class LegacyNamespaceKeyRecoveryTest {
     }
 
     @Test
-    public void adoptDoesNothingWhenNamespacedKeyAlreadyPresent() {
+    public void adoptDoesNothingWhenNamespacedKeyAlreadyPresent() throws Exception {
         storeKey(plainKeyPrefs, SAMPLE_KEY_BASE64);
         storeKey(namespacedKeyPrefs, "existing");
         storeData();
@@ -177,7 +178,7 @@ public class LegacyNamespaceKeyRecoveryTest {
     // -------------------------------------------------------------------------
 
     @Test
-    public void doesNothingWhenDataPrefsAreEmpty() {
+    public void doesNothingWhenDataPrefsAreEmpty() throws Exception {
         storeKey(plainKeyPrefs, SAMPLE_KEY_BASE64);
 
         assertFalse(run(namespacedConfig()));
@@ -196,14 +197,14 @@ public class LegacyNamespaceKeyRecoveryTest {
     }
 
     @Test
-    public void publicOverloadReturnsFalseWhenNothingToRecover() {
+    public void publicOverloadReturnsFalseWhenNothingToRecover() throws Exception {
         storeData();
 
         assertFalse(LegacyNamespaceKeyRecovery.recoverIfNeeded(context, plainConfig()));
     }
 
     @Test
-    public void rethrowsVirtualMachineError() {
+    public void rethrowsVirtualMachineError() throws Exception {
         storeKey(namespacedKeyPrefs, SAMPLE_KEY_BASE64);
         storeData();
         LegacyNamespaceKeyRecovery.KeyCipherProvider oom = c -> {
@@ -219,14 +220,16 @@ public class LegacyNamespaceKeyRecoveryTest {
     }
 
     @Test
-    public void leavesTargetUntouchedWhenUnwrapFails() {
+    public void leavesTargetUntouchedWhenUnwrapFails() throws Exception {
         storeKey(namespacedKeyPrefs, SAMPLE_KEY_BASE64);
         storeData();
         LegacyNamespaceKeyRecovery.KeyCipherProvider failing = c -> {
             throw new IllegalStateException("no key");
         };
 
-        assertFalse(LegacyNamespaceKeyRecovery.recoverIfNeeded(context, plainConfig(), failing));
+        // Reporting "not moved" instead would let the caller create a new key at the target.
+        assertThrows(IllegalStateException.class,
+                () -> LegacyNamespaceKeyRecovery.recoverIfNeeded(context, plainConfig(), failing));
         assertNull(plainKeyPrefs.getString(WRAPPED, null));
     }
 

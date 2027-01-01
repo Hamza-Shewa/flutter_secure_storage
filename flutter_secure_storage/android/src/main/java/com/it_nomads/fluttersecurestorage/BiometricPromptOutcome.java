@@ -26,6 +26,10 @@ final class BiometricPromptOutcome<T> {
         this.callback = callback;
     }
 
+    boolean isCompleted() {
+        return completed.get();
+    }
+
     void succeeded(T result) {
         if (completed.compareAndSet(false, true)) {
             callback.onSuccess(result);
@@ -39,7 +43,7 @@ final class BiometricPromptOutcome<T> {
     void failed(int errorCode, CharSequence errorText) {
         if (completed.compareAndSet(false, true)) {
             Log.e(TAG, "Biometric authentication error [" + errorCode + "]: " + errorText);
-            callback.onError(new Exception("Biometric authentication error [" + errorCode + "]: " + errorText));
+            callback.onError(new BiometricAuthException(errorCode, errorText));
         }
     }
 

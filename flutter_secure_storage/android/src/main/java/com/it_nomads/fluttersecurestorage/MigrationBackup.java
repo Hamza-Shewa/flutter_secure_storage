@@ -14,7 +14,7 @@ public class MigrationBackup {
 
     private static final String TAG = "MigrationBackup";
     private static final String BACKUP_STATUS_KEY = "FlutterSecureStorageBackupStatus";
-    private static final String BACKUP_SUFFIX = "_BACKUP";
+    static final String BACKUP_SUFFIX = "_BACKUP";
     private static final String MIGRATED_SUFFIX = "_MIGRATED";  // stored in configSource, not dataSource
 
     public static final String STATUS_STARTED = "started";
@@ -202,6 +202,14 @@ public class MigrationBackup {
         configSource.edit()
             .putString(BACKUP_STATUS_KEY, status)
             .commit();
+    }
+
+    /** Forgets the backup, also when its status is in the global config that is only read. */
+    static void clearBackupStatus(NamespacedConfigSource configSource) {
+        configSource.edit().remove(BACKUP_STATUS_KEY).commit();
+        if (configSource.contains(BACKUP_STATUS_KEY)) {
+            configSource.edit().putString(BACKUP_STATUS_KEY, STATUS_DELETED).commit();
+        }
     }
 
     /**

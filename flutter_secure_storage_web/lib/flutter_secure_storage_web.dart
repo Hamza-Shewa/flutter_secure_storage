@@ -6,6 +6,7 @@ import 'dart:js_interop' as js_interop;
 import 'dart:js_interop_unsafe' as js_interop;
 
 import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_secure_storage_platform_interface/flutter_secure_storage_platform_interface.dart';
 import 'package:flutter_web_plugins/flutter_web_plugins.dart';
 import 'package:web/web.dart' as web;
@@ -68,55 +69,81 @@ class FlutterSecureStorageWeb extends FlutterSecureStoragePlatform {
   }) async {
     final storage = _getStorage(options);
     final publicKey = options[_publicKey]!;
-    final keys = [publicKey];
-    for (var j = 0; j < storage.length; j++) {
-      final key = storage.key(j) ?? '';
-      if (!key.startsWith('$publicKey.')) {
-        continue;
-      }
-
-      keys.add(key);
-    }
+    final names = [publicKey, ..._getEntries(options).keys];
 
     // ignore: prefer_foreach, tearoffs of interop members are disallowed
-    for (final key in keys) {
-      storage.removeItem(key);
+    for (final name in names) {
+      storage.removeItem(name);
     }
+  }
+
+  /// The encrypted values of this store, by their name in the browser storage.
+  Map<String, String> _getEntries(Map<String, String> options) {
+    final storage = _getStorage(options);
+    final prefix = '${options[_publicKey]!}.';
+    final entries = <String, String>{};
+    for (var j = 0; j < storage.length; j++) {
+      final name = storage.key(j) ?? '';
+      final value = storage.getItem(name);
+      if (name.startsWith(prefix) && value != null) entries[name] = value;
+    }
+
+    // The items of a store `app.user` also start with `app.`. Such a store has
+    // a key, which unlike a value contains no dot: 32 bytes, or 48 if wrapped.
+    final otherStores = [
+      for (final MapEntry(key: name, :value) in entries.entries)
+        if (!value.contains('.') && (value.length == 44 || value.length == 64))
+          name,
+    ];
+    return entries
+      ..removeWhere(
+        (name, _) => otherStores
+            .any((other) => name == other || name.startsWith('$other.')),
+      );
   }
 
   /// Reads and decrypts the value for the given [key].
   ///
-  /// Returns null if the key does not exist or if decryption fails.
+  /// Returns null if the key does not exist. Throws a [PlatformException] with
+  /// code `decryption_failed` if the value can't be decrypted. It is not
+  /// deleted.
   @override
   Future<String?> read({
     required String key,
     required Map<String, String> options,
   }) async {
     final value = _getStorage(options).getItem('${options[_publicKey]!}.$key');
+    if (value == null) return null;
 
-    return _decryptValue(value, options);
+    return _decryptValue(value, await _getDecryptionKey(options));
   }
 
   /// Decrypts and returns all keys with associated values.
+  ///
+  /// Values that can't be decrypted are left out, with a message in the
+  /// console. If that is all of them, this throws the same [PlatformException]
+  /// as [read].
   @override
   Future<Map<String, String>> readAll({
     required Map<String, String> options,
   }) async {
-    final storage = _getStorage(options);
-    final map = <String, String>{};
+    final entries = _getEntries(options);
+    if (entries.isEmpty) return {};
+
+    final decryptionKey = await _getDecryptionKey(options);
     final prefix = '${options[_publicKey]!}.';
-
-    final keys = <String>[];
-    for (var j = 0; j < storage.length; j++) {
-      final key = storage.key(j) ?? '';
-      if (key.startsWith(prefix)) keys.add(key);
+    final map = <String, String>{};
+    PlatformException? failure;
+    for (final MapEntry(key: name, :value) in entries.entries) {
+      try {
+        map[name.substring(prefix.length)] =
+            await _decryptValue(value, decryptionKey);
+      } on PlatformException catch (e) {
+        failure = e;
+        debugPrint('FlutterSecureStorageWeb: readAll left out $name: $e');
+      }
     }
-
-    for (final key in keys) {
-      final value = await _decryptValue(storage.getItem(key), options);
-      if (value == null) continue;
-      map[key.substring(prefix.length)] = value;
-    }
+    if (map.isEmpty && failure != null) throw failure;
 
     return map;
   }
@@ -125,74 +152,113 @@ class FlutterSecureStorageWeb extends FlutterSecureStoragePlatform {
     return {'name': 'AES-GCM', 'length': 256, 'iv': iv}.jsify()!;
   }
 
-  Future<web.CryptoKey> _getEncryptionKey(
+  /// Returns the stored key, and creates it if there is none.
+  Future<String> _getOrCreateStoredKey(
     js_interop.JSAny algorithm,
     Map<String, String> options,
   ) async {
     final storage = _getStorage(options);
-    late web.CryptoKey encryptionKey;
-    final key = options[_publicKey]!;
-    final useWrapKey = options[_wrapKey]?.isNotEmpty ?? false;
+    final name = options[_publicKey]!;
+    final stored = storage.getItem(name);
+    if (stored != null) return stored;
 
-    if (storage.has(key)) {
-      final jwk = base64Decode(storage.getItem(key)!);
+    final created = await _createKey(algorithm, options);
+    // Another write, here or in another tab, can have stored a key meanwhile.
+    // Replacing that one would make its values unreadable.
+    await _withLock(name, () {
+      if (storage.getItem(name) == null) storage.setItem(name, created);
+    });
+    return storage.getItem(name) ?? created;
+  }
 
-      if (useWrapKey) {
-        final unwrappingKey = await _getWrapKey(options);
-        final unwrapAlgorithm = _getWrapAlgorithm(options);
-        encryptionKey = await _crypto.subtle
-            .unwrapKey(
-              'raw',
-              jwk.toJS,
-              unwrappingKey,
-              unwrapAlgorithm,
-              algorithm,
-              false,
-              ['encrypt', 'decrypt'].toJS,
-            )
-            .toDart;
-      } else {
-        encryptionKey = await _crypto.subtle
-            .importKey(
-              'raw',
-              jwk.toJS,
-              algorithm,
-              false,
-              ['encrypt', 'decrypt'].toJS,
-            )
-            .toDart;
-      }
+  /// Runs [action] while no other tab does so for the store [name].
+  Future<void> _withLock(String name, void Function() action) async {
+    final locks =
+        web.window.navigator.getProperty<js_interop.JSObject?>('locks'.toJS);
+    // Not in browsers from before 2022.
+    if (locks == null) return action();
+
+    await locks
+        .callMethod<js_interop.JSPromise>(
+          'request'.toJS,
+          'flutter_secure_storage.$name'.toJS,
+          ((js_interop.JSAny? _) => action()).toJS,
+        )
+        .toDart;
+  }
+
+  Future<String> _createKey(
+    js_interop.JSAny algorithm,
+    Map<String, String> options,
+  ) async {
+    final encryptionKey = (await _crypto.subtle
+        .generateKey(algorithm, true, ['encrypt', 'decrypt'].toJS)
+        .toDart)! as web.CryptoKey;
+
+    final js_interop.JSAny? jsonWebKey;
+    if (options[_wrapKey]?.isNotEmpty ?? false) {
+      final wrappingKey = await _getWrapKey(options);
+      final wrapAlgorithm = _getWrapAlgorithm(options);
+      jsonWebKey = await _crypto.subtle
+          .wrapKey(
+            'raw',
+            encryptionKey,
+            wrappingKey,
+            wrapAlgorithm,
+          )
+          .toDart;
     } else {
-      encryptionKey = (await _crypto.subtle
-          .generateKey(algorithm, true, ['encrypt', 'decrypt'].toJS)
-          .toDart)! as web.CryptoKey;
-
-      final js_interop.JSAny? jsonWebKey;
-      if (useWrapKey) {
-        final wrappingKey = await _getWrapKey(options);
-        final wrapAlgorithm = _getWrapAlgorithm(options);
-        jsonWebKey = await _crypto.subtle
-            .wrapKey(
-              'raw',
-              encryptionKey,
-              wrappingKey,
-              wrapAlgorithm,
-            )
-            .toDart;
-      } else {
-        jsonWebKey =
-            await _crypto.subtle.exportKey('raw', encryptionKey).toDart;
-      }
-
-      storage.setItem(
-        key,
-        base64Encode(
-          (jsonWebKey! as js_interop.JSArrayBuffer).toDart.asUint8List(),
-        ),
-      );
+      jsonWebKey = await _crypto.subtle.exportKey('raw', encryptionKey).toDart;
     }
 
-    return encryptionKey;
+    return base64Encode(
+      (jsonWebKey! as js_interop.JSArrayBuffer).toDart.asUint8List(),
+    );
+  }
+
+  Future<web.CryptoKey> _importKey(
+    String storedKey,
+    js_interop.JSAny algorithm,
+    Map<String, String> options,
+  ) async {
+    final jwk = base64Decode(storedKey);
+
+    if (options[_wrapKey]?.isNotEmpty ?? false) {
+      final unwrappingKey = await _getWrapKey(options);
+      final unwrapAlgorithm = _getWrapAlgorithm(options);
+      return _crypto.subtle
+          .unwrapKey(
+            'raw',
+            jwk.toJS,
+            unwrappingKey,
+            unwrapAlgorithm,
+            algorithm,
+            false,
+            ['encrypt', 'decrypt'].toJS,
+          )
+          .toDart;
+    }
+
+    return _crypto.subtle
+        .importKey(
+          'raw',
+          jwk.toJS,
+          algorithm,
+          false,
+          ['encrypt', 'decrypt'].toJS,
+        )
+        .toDart;
+  }
+
+  /// The key for reading. Never creates one: it could not decrypt anything.
+  Future<web.CryptoKey> _getDecryptionKey(Map<String, String> options) async {
+    final storedKey = _getStorage(options).getItem(options[_publicKey]!);
+    if (storedKey == null) {
+      throw _decryptionFailed('the encryption key is missing');
+    }
+    return _orDecryptionFailed(
+      () => _importKey(storedKey, _getAlgorithm(Uint8List(12)), options),
+    );
   }
 
   Future<web.CryptoKey> _getWrapKey(Map<String, String> options) async {
@@ -230,62 +296,72 @@ class FlutterSecureStorageWeb extends FlutterSecureStoragePlatform {
 
     final algorithm = _getAlgorithm(iv);
 
-    final encryptionKey = await _getEncryptionKey(algorithm, options);
+    final storage = _getStorage(options);
+    final publicKey = options[_publicKey]!;
+    for (var attempt = 0; attempt < 5; attempt++) {
+      final storedKey = await _getOrCreateStoredKey(algorithm, options);
+      final encryptionKey = await _importKey(storedKey, algorithm, options);
 
-    final encryptedContent = (await _crypto.subtle
-        .encrypt(
-          algorithm,
-          encryptionKey,
-          Uint8List.fromList(
-            utf8.encode(value),
-          ).toJS,
-        )
-        .toDart)! as js_interop.JSArrayBuffer;
+      final encryptedContent = (await _crypto.subtle
+          .encrypt(
+            algorithm,
+            encryptionKey,
+            Uint8List.fromList(
+              utf8.encode(value),
+            ).toJS,
+          )
+          .toDart)! as js_interop.JSArrayBuffer;
 
-    final encoded = '${base64Encode(iv)}.'
-        '${base64Encode(encryptedContent.toDart.asUint8List())}';
+      final encoded = '${base64Encode(iv)}.'
+          '${base64Encode(encryptedContent.toDart.asUint8List())}';
 
-    _getStorage(options).setItem('${options[_publicKey]!}.$key', encoded);
+      // deleteAll can have removed the key meanwhile, and then nothing could
+      // decrypt this value.
+      if (storage.getItem(publicKey) == storedKey) {
+        storage.setItem('$publicKey.$key', encoded);
+        return;
+      }
+    }
+    throw StateError('The encryption key of $publicKey keeps changing');
   }
 
-  Future<String?> _decryptValue(
-    String? cypherText,
-    Map<String, String> options,
-  ) async {
-    if (cypherText != null) {
-      try {
+  Future<String> _decryptValue(
+    String cypherText,
+    web.CryptoKey decryptionKey,
+  ) =>
+      _orDecryptionFailed(() async {
         final parts = cypherText.split('.');
-
-        final iv = base64Decode(parts[0]);
-        final algorithm = _getAlgorithm(iv);
-
-        final decryptionKey = await _getEncryptionKey(algorithm, options);
-
-        final value = base64Decode(parts[1]);
 
         final decryptedContent = await _crypto.subtle
             .decrypt(
-              _getAlgorithm(iv),
+              _getAlgorithm(base64Decode(parts[0])),
               decryptionKey,
-              Uint8List.fromList(value).toJS,
+              base64Decode(parts[1]).toJS,
             )
             .toDart;
 
-        final plainText = utf8.decode(
+        return utf8.decode(
           (decryptedContent! as js_interop.JSArrayBuffer).toDart.asUint8List(),
         );
+      });
 
-        return plainText;
-      } on Exception catch (e, s) {
-        if (kDebugMode) {
-          print(e);
-          debugPrintStack(stackTrace: s);
-        }
-      }
+  /// Gives every failure of [action] one type. The browser throws a
+  /// DOMException, which is not an [Exception] in Dart.
+  Future<T> _orDecryptionFailed<T>(Future<T> Function() action) async {
+    try {
+      return await action();
+    } on Object catch (e, s) {
+      if (e is UnsupportedError) rethrow; // Not a secure context.
+      Error.throwWithStackTrace(_decryptionFailed(e), s);
     }
-
-    return null;
   }
+
+  PlatformException _decryptionFailed(Object reason) => PlatformException(
+        code: 'decryption_failed',
+        // A FormatException as text quotes its input, which can be a key.
+        message: "A stored value can't be decrypted: "
+            '${reason is FormatException ? reason.message : reason}',
+      );
 }
 
 extension on List<String> {

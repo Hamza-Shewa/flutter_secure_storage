@@ -6,12 +6,12 @@ class WebOptions extends Options {
   /// for secure storage behavior on web platforms.
   ///
   /// Parameters:
-  /// - [dbName]: The name of the database used for secure storage.
-  ///   Defaults to `'FlutterEncryptedStorage'`.
-  /// - [publicKey]: The public key used for encryption. Defaults to
+  /// - [dbName]: Not used.
+  /// - [publicKey]: The name of the store. Defaults to
   ///   `'FlutterSecureStorage'`.
-  /// - [wrapKey]: The key used to wrap the encryption key.
-  /// - [wrapKeyIv]: The initialization vector (IV) used for the wrap key.
+  /// - [wrapKey]: The key used to wrap the encryption key, in Base64.
+  /// - [wrapKeyIv]: The initialization vector (IV) used for the wrap key, in
+  ///   Base64.
   /// - [useSessionStorage]: Whether to use session storage instead of local
   ///   storage.
   ///   Defaults to `false`.
@@ -28,18 +28,26 @@ class WebOptions extends Options {
   /// This can be used as a fallback or when no specific options are required.
   static const WebOptions defaultOptions = WebOptions();
 
-  /// The name of the database used for secure storage.
-  /// Defaults to `'FlutterEncryptedStorage'`.
+  /// Not used: there is no database, and different names share the same data.
+  /// Use [publicKey] to keep stores apart.
   final String dbName;
 
-  /// The public key used for encryption.
+  /// The name of the store. This is not a cryptographic key.
+  ///
+  /// The encryption key is saved in the browser under this name, and each value
+  /// under this name, a dot and its key. After a change, existing values are
+  /// not found any more.
+  ///
+  /// Avoid names like `app` and `app.user` together. The key `user`, and keys
+  /// that start with `user.`, would then mean the same items in both stores.
+  ///
   /// Defaults to `'FlutterSecureStorage'`.
   final String publicKey;
 
-  /// The key used to wrap the encryption key.
+  /// The AES key used to wrap the encryption key, in Base64.
   final String wrapKey;
 
-  /// The initialization vector (IV) used for the wrap key.
+  /// The initialization vector (IV) used for the wrap key, in Base64.
   final String wrapKeyIv;
 
   /// Whether to use session storage instead of local storage.

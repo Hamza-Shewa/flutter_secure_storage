@@ -1,6 +1,7 @@
 package com.it_nomads.fluttersecurestorage.ciphers;
 
 import android.content.Context;
+import android.content.SharedPreferences;
 import android.content.res.Configuration;
 import android.os.Build;
 import android.security.keystore.KeyGenParameterSpec;
@@ -16,21 +17,27 @@ import java.security.KeyPairGenerator;
 import java.security.KeyStore;
 import java.security.PrivateKey;
 import java.security.PublicKey;
+import java.security.SecureRandom;
 import java.security.cert.Certificate;
 import java.security.spec.AlgorithmParameterSpec;
 import java.security.spec.MGF1ParameterSpec;
+import java.util.Arrays;
 import java.util.Calendar;
 import java.util.Locale;
 
 import javax.crypto.Cipher;
 import javax.crypto.spec.OAEPParameterSpec;
 import javax.crypto.spec.PSource;
+import javax.crypto.spec.SecretKeySpec;
 import javax.security.auth.x500.X500Principal;
 
 class KeyCipherImplementationRSAOAEP implements KeyCipher {
 
     private static final String KEYSTORE_PROVIDER_ANDROID = "AndroidKeyStore";
     private static final String TYPE_RSA = "RSA";
+    // Set while the key is being created. Before Android 12 a process that is killed then can
+    // leave a private key without a certificate, which can't wrap anything.
+    private static final String UNFINISHED_KEY = "UnfinishedKeyOAEP";
     private final String keyAlias;
     private final Context context;
     private final FlutterSecureStorageConfig config;
@@ -38,15 +45,37 @@ class KeyCipherImplementationRSAOAEP implements KeyCipher {
     public KeyCipherImplementationRSAOAEP(Context context, FlutterSecureStorageConfig config) throws Exception {
         this.context = context;
         this.config = config;
-        keyAlias = context.getPackageName() + ".FlutterSecureStoragePluginKeyOAEP" + config.getKeyAliasSuffix();
-        createRSAKeysIfNeeded(context);
+        keyAlias = keyAlias(context, config);
+        createRSAKeysIfNeeded();
+    }
+
+    private static String keyAlias(Context context, FlutterSecureStorageConfig config) {
+        return context.getPackageName() + ".FlutterSecureStoragePluginKeyOAEP" + config.getKeyAliasSuffix();
+    }
+
+    /** Whether the key can unwrap what it wraps. */
+    static boolean works(Context context, FlutterSecureStorageConfig config) {
+        try {
+            KeyCipherImplementationRSAOAEP key = new KeyCipherImplementationRSAOAEP(context, config);
+            byte[] probe = new byte[16];
+            new SecureRandom().nextBytes(probe);
+            Key unwrapped = key.unwrap(key.wrap(new SecretKeySpec(probe, "AES")), "AES");
+            return Arrays.equals(probe, unwrapped.getEncoded());
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
+    /** Deletes the key without first creating one, as the constructor would. */
+    static void deleteKey(Context context, FlutterSecureStorageConfig config) throws Exception {
+        KeyStore ks = KeyStore.getInstance(KEYSTORE_PROVIDER_ANDROID);
+        ks.load(null);
+        ks.deleteEntry(keyAlias(context, config));
     }
 
     @Override
     public void deleteKey() throws Exception {
-        KeyStore ks = KeyStore.getInstance(KEYSTORE_PROVIDER_ANDROID);
-        ks.load(null);
-        ks.deleteEntry(keyAlias);
+        deleteKey(context, config);
     }
 
     @Override
@@ -89,6 +118,10 @@ class KeyCipherImplementationRSAOAEP implements KeyCipher {
         ks.load(null);
 
         Certificate cert = ks.getCertificate(keyAlias);
+        if (cert == null && isUseless(prefs())) {
+            replaceKeys(prefs());
+            cert = ks.getCertificate(keyAlias);
+        }
         if (cert == null) {
             throw new Exception("No certificate found under alias: " + keyAlias);
         }
@@ -107,15 +140,35 @@ class KeyCipherImplementationRSAOAEP implements KeyCipher {
         return new OAEPParameterSpec("SHA-256", "MGF1", MGF1ParameterSpec.SHA1, PSource.PSpecified.DEFAULT);
     }
 
-    private void createRSAKeysIfNeeded(Context context) throws Exception {
-        KeyStore ks = KeyStore.getInstance(KEYSTORE_PROVIDER_ANDROID);
-        ks.load(null);
-
-        Key privateKey = ks.getKey(keyAlias, null);
-        Certificate cert = ks.getCertificate(keyAlias);
-        if (privateKey == null || cert == null) {
-            createKeys(context);
+    private void createRSAKeysIfNeeded() throws Exception {
+        // A new key makes the stored data keys useless, so then the old one must really be gone.
+        // A missing certificate doesn't mean that: unwrapping works without it.
+        boolean inUse = ExistingDataKeys.areStored(context, config);
+        Key privateKey = inUse ? KeystoreKeys.find(keyAlias) : KeystoreKeys.open().getKey(keyAlias, null);
+        SharedPreferences prefs = prefs();
+        if (privateKey == null || (prefs.contains(UNFINISHED_KEY) && isUseless(prefs))) {
+            replaceKeys(prefs);
         }
+    }
+
+    private void replaceKeys(SharedPreferences prefs) throws Exception {
+        commit(prefs.edit().putBoolean(UNFINISHED_KEY, true));
+        createKeys(context);
+        commit(prefs.edit().remove(UNFINISHED_KEY)); // Before the key protects anything.
+    }
+
+    /** Whether the key can't wrap and no stored data key needs it. False if that isn't proven. */
+    private boolean isUseless(SharedPreferences prefs) throws Exception {
+        return !KeystoreKeys.hasCertificate(keyAlias)
+                && ExistingDataKeys.canSpareOaepKey(context, config, prefs.contains(UNFINISHED_KEY));
+    }
+
+    private SharedPreferences prefs() {
+        return context.getSharedPreferences(config.getEffectiveKeyStoragePrefsName(), Context.MODE_PRIVATE);
+    }
+
+    private void commit(SharedPreferences.Editor editor) throws Exception {
+        SafeCommit.commit(prefs(), editor, "Failed to save the state of the Keystore key to disk");
     }
 
     private void setLocale(Locale locale) {

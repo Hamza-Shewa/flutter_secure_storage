@@ -71,30 +71,27 @@ public class StorageCipherFactoryTest {
     // -------------------------------------------------------------------------
 
     @Test
-    public void noSavedMarkers_savedAlgorithmsDefaultToCurrent() {
-        // With no markers, saved algorithms are the v11 defaults (OAEP+GCM).
-        // Current is also OAEP+GCM, so no re-encryption is required.
-        assertFalse(factory("RSA_ECB_OAEPwithSHA_256andMGF1Padding", "AES_GCM_NoPadding")
+    public void noSavedMarkers_dataIsTakenForVersion9() {
+        // Version 9 wrote no markers for its default ciphers.
+        assertTrue(factory("RSA_ECB_OAEPwithSHA_256andMGF1Padding", "AES_GCM_NoPadding")
                 .requiresReEncryption());
     }
 
     @Test
-    public void noSavedMarkers_writesCurrentAlgorithmsToPrefs() {
-        factory("RSA_ECB_OAEPwithSHA_256andMGF1Padding", "AES_GCM_NoPadding");
+    public void noSavedMarkers_constructorDoesNotWriteThem() {
+        // They must only be saved once the store has been opened with them: written any earlier,
+        // a cancelled biometric prompt leaves default data marked as biometric.
+        factory("AES_GCM_NoPadding", "AES_GCM_NoPadding");
 
-        assertEquals("RSA_ECB_OAEPwithSHA_256andMGF1Padding", namespacedPrefs.getString(PREF_KEY_ALGORITHM, null));
-        assertEquals("AES_GCM_NoPadding",                     namespacedPrefs.getString(PREF_STORAGE_ALGORITHM, null));
+        assertNull(namespacedPrefs.getString(PREF_KEY_ALGORITHM, null));
+        assertNull(namespacedPrefs.getString(PREF_STORAGE_ALGORITHM, null));
     }
 
     @Test
-    public void savedMarkers_legacyPKCS1CBC_treatedAsCurrent_doesNotRequireReEncryption() {
-        // Users who skipped v10: markers say PKCS1/CBC (now removed).
-        // fromString() maps them to OAEP/GCM so saved == current == OAEP/GCM.
-        // No re-encryption is attempted; old ciphertext fails to decrypt and
-        // resetOnError clears individual keys as they are accessed.
+    public void savedMarkers_legacyPKCS1CBC_requireReEncryption() {
         saveAlgorithms("RSA_ECB_PKCS1Padding", "AES_CBC_PKCS7Padding");
 
-        assertFalse(factory("RSA_ECB_OAEPwithSHA_256andMGF1Padding", "AES_GCM_NoPadding")
+        assertTrue(factory("RSA_ECB_OAEPwithSHA_256andMGF1Padding", "AES_GCM_NoPadding")
                 .requiresReEncryption());
     }
 
@@ -124,12 +121,11 @@ public class StorageCipherFactoryTest {
     // -------------------------------------------------------------------------
 
     @Test
-    public void getSavedKeyAlgorithm_noMarkers_isDefaultNotCurrent() {
+    public void getSavedKeyAlgorithm_noMarkers_isVersion9NotCurrent() {
         StorageCipherFactory f = factory("AES_GCM_NoPadding", "AES_GCM_NoPadding");
 
-        // The constructor just wrote "AES_GCM_NoPadding" as the marker (no markers existed),
-        // but the true saved algorithm must still read as the assumed default (OAEP).
-        assertEquals(KeyCipherAlgorithm.RSA_ECB_OAEPwithSHA_256andMGF1Padding, f.getSavedKeyAlgorithm());
+        // Without a marker the data uses version 9's default, whatever is configured now.
+        assertEquals(KeyCipherAlgorithm.RSA_ECB_PKCS1Padding, f.getSavedKeyAlgorithm());
         assertEquals(KeyCipherAlgorithm.AES_GCM_NoPadding, f.getCurrentKeyAlgorithm());
     }
 
@@ -211,7 +207,7 @@ public class StorageCipherFactoryTest {
     @Test
     public void noSavedMarkers_migrateWithBackup_doesNotWriteAlgorithmsToPrefs() {
         // When migrateWithBackup=true and no markers exist, the constructor must
-        // NOT write the current algorithms (step 7 of the migration flow does that).
+        // NOT write the current algorithms.
         HashMap<String, Object> options = new HashMap<>();
         options.put(FlutterSecureStorageConfig.PREF_OPTION_MIGRATE_WITH_BACKUP, "true");
         FlutterSecureStorageConfig backupConfig = new FlutterSecureStorageConfig(options);

@@ -14,6 +14,7 @@ import com.google.crypto.tink.daead.DeterministicAeadConfig;
 import com.it_nomads.fluttersecurestorage.ciphers.StorageCipher;
 import com.it_nomads.fluttersecurestorage.crypto.EncryptedSharedPreferences;
 
+import org.junit.After;
 import org.junit.Before;
 import org.junit.Test;
 import org.junit.runner.RunWith;
@@ -63,8 +64,14 @@ public class LegacyEncryptedPrefsMigrationTest {
         public void deleteKey(Context context) {}
     }
 
+    @After
+    public void tearDown() {
+        FakeAndroidKeyStore.uninstall();
+    }
+
     @Before
     public void setUp() throws Exception {
+        FakeAndroidKeyStore.install(); // Without a master key.
         context = RuntimeEnvironment.getApplication();
         dataPrefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
         dataPrefs.edit().clear().commit();
@@ -218,7 +225,7 @@ public class LegacyEncryptedPrefsMigrationTest {
     }
 
     @Test
-    public void migrateIfNeeded_doesNothingWhenFlagIsSet() {
+    public void migrateIfNeeded_doesNothingWhenFlagIsSet() throws Exception {
         writeV9("appId", "35053");
         configSource.edit().putBoolean(LegacyEncryptedPrefsMigration.MIGRATED_FLAG, true).commit();
 
@@ -229,7 +236,7 @@ public class LegacyEncryptedPrefsMigrationTest {
     }
 
     @Test
-    public void migrateIfNeeded_flagsInstallWithoutKeysets() {
+    public void migrateIfNeeded_flagsInstallWithoutKeysets() throws Exception {
         writeCurrent("token", "jwt");
 
         LegacyEncryptedPrefsMigration.migrateIfNeeded(context, config(), dataPrefs, configSource, FAKE_CIPHER);
@@ -239,7 +246,7 @@ public class LegacyEncryptedPrefsMigrationTest {
     }
 
     @Test
-    public void migrateIfNeeded_leavesDataWhenNoCipherYet() {
+    public void migrateIfNeeded_leavesDataWhenNoCipherYet() throws Exception {
         writeV9("appId", "35053");
 
         LegacyEncryptedPrefsMigration.migrateIfNeeded(context, config(), dataPrefs, configSource, null);
@@ -249,8 +256,7 @@ public class LegacyEncryptedPrefsMigrationTest {
     }
 
     @Test
-    public void migrateIfNeeded_leavesDataWhenMasterKeyIsMissing() {
-        // Robolectric has no AndroidKeyStore, which is the same as a missing master key.
+    public void migrateIfNeeded_leavesDataWhenMasterKeyIsMissing() throws Exception {
         writeV9("appId", "35053");
 
         LegacyEncryptedPrefsMigration.migrateIfNeeded(context, config(), dataPrefs, configSource, FAKE_CIPHER);
@@ -261,7 +267,7 @@ public class LegacyEncryptedPrefsMigrationTest {
     }
 
     @Test
-    public void migrateIfNeeded_emptyStoreOnlyLeavesLegacyDataWhenStoreIsInUse() {
+    public void migrateIfNeeded_emptyStoreOnlyLeavesLegacyDataWhenStoreIsInUse() throws Exception {
         writeV9("fingerPrintPassword", "old-password");
         writeCurrent("appId", "40001");
 
@@ -274,7 +280,7 @@ public class LegacyEncryptedPrefsMigrationTest {
     }
 
     @Test
-    public void migrateIfNeeded_offDoesNothing() {
+    public void migrateIfNeeded_offDoesNothing() throws Exception {
         writeV9("appId", "35053");
 
         LegacyEncryptedPrefsMigration.migrateIfNeeded(context, config("off"), dataPrefs, configSource, FAKE_CIPHER);

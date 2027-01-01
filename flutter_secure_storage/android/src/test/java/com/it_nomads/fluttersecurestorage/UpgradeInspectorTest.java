@@ -211,13 +211,15 @@ public class UpgradeInspectorTest {
     }
 
     @Test
-    public void backupEntriesAreNotCounted() {
-        dataPrefs.edit().putString(KEY_PREFIX + "_token_BACKUP", "ciphertext").commit();
+    public void backupEntriesAreNotCountedTwice() {
+        dataPrefs.edit().putString(KEY_PREFIX + "_token", "ciphertext")
+                .putString(KEY_PREFIX + "_token_BACKUP", "ciphertext").commit();
+        configSource.edit().putString("FlutterSecureStorageBackupStatus", "complete").commit();
+        assertEquals(1, inspect(true).get("entryCount"));
 
-        Map<String, Object> status = inspect(true);
-
-        assertEquals(UpgradeInspector.STATE_OK, status.get("state"));
-        assertEquals(0, status.get("entryCount"));
+        // Without a backup it is a key of the app.
+        configSource.edit().remove("FlutterSecureStorageBackupStatus").commit();
+        assertEquals(2, inspect(true).get("entryCount"));
     }
 
     @Test

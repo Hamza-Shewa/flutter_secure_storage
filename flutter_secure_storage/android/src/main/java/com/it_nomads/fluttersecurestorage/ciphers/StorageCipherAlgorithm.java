@@ -3,6 +3,8 @@ package com.it_nomads.fluttersecurestorage.ciphers;
 import android.os.Build;
 
 public enum StorageCipherAlgorithm {
+    /** Version 9's default. Only a saved algorithm: it is read, but never written with. */
+    AES_CBC_PKCS7Padding(null, 1),
     AES_GCM_NoPadding(null, Build.VERSION_CODES.M); // Implementation selected dynamically by factory
 
     final StorageCipherFunction storageCipher;
@@ -18,16 +20,6 @@ public enum StorageCipherAlgorithm {
         if ("AES_GCM_NoPadding_BIOMETRIC".equals(name)) {
             return AES_GCM_NoPadding; // Renamed in v10.1
         }
-        if ("AES_CBC_PKCS7Padding".equals(name)) {
-            // Removed in v11. Map to GCM so the plugin can initialise; old
-            // ciphertext is unreadable and will be cleared by resetOnError.
-            return AES_GCM_NoPadding;
-        }
         return valueOf(name);
-    }
-
-    /** True for a marker whose cipher v11 removed; that data can't be read. */
-    public static boolean isRemoved(String name) {
-        return "AES_CBC_PKCS7Padding".equals(name);
     }
 }
