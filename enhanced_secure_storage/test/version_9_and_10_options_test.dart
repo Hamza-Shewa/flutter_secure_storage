@@ -77,6 +77,30 @@ void main() {
       );
     });
 
+    // With migration off, native code deletes a store in another cipher.
+    // Version 10 kept the store of an app that selected the old ciphers.
+    test('an old cipher always migrates, because it can not be kept', () {
+      for (final options in [
+        const AndroidOptions(
+          migrateOnAlgorithmChange: false,
+          keyCipherAlgorithm: KeyCipherAlgorithm.RSA_ECB_PKCS1Padding,
+        ),
+        const AndroidOptions(
+          migrateOnAlgorithmChange: false,
+          storageCipherAlgorithm: StorageCipherAlgorithm.AES_CBC_PKCS7Padding,
+        ),
+      ]) {
+        expect(options.toMap()['migrateOnAlgorithmChange'], 'true');
+        expect(options.copyWith().toMap(), options.toMap());
+      }
+      expect(
+        const AndroidOptions(
+          migrateOnAlgorithmChange: false,
+        ).toMap()['migrateOnAlgorithmChange'],
+        'false',
+      );
+    });
+
     test('the old storage cipher keeps a biometric key cipher', () {
       const options = AndroidOptions(
         keyCipherAlgorithm: KeyCipherAlgorithm.AES_GCM_NoPadding,
