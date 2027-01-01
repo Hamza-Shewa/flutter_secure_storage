@@ -170,6 +170,14 @@ jobs:
         working-directory: enhanced_secure_storage/example
         run: flutter build apk --debug
 
+      # Robolectric downloads an Android image per API level. Maven Central
+      # sometimes refuses that, which fails every test.
+      - name: Cache Robolectric Android Images
+        uses: actions/cache@v6
+        with:
+          path: ~/.m2/repository/org/robolectric
+          key: robolectric-${{ hashFiles('enhanced_secure_storage/android/build.gradle') }}
+
       - name: Run Android Unit Tests with Coverage
         working-directory: enhanced_secure_storage/example/android
         run: ./gradlew :enhanced_secure_storage:jacocoTestReport
