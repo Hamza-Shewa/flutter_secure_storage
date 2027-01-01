@@ -8,13 +8,13 @@ Coming from flutter_secure_storage 9, 10 or 11: change the dependency and the im
 
 ### Renamed
 
-* the packages, the method channel (`io.github.hamzashewa/enhanced_secure_storage`), and the native plugin classes
+* the packages, the method channel (`io.github.hamzashewa/enhanced_secure_storage`), the native plugin classes, and the Java package (`io.github.hamzashewa.enhancedsecurestorage`)
 * not renamed: `FlutterSecureStorage`, the option classes, and all names under which data is stored
 
 
 ### Features
 
-* the options of versions 9 and 10 are accepted again, as deprecated options: `encryptedSharedPreferences`, `sharedPreferencesName`, `RSA_ECB_PKCS1Padding`, `AES_CBC_PKCS7Padding` and `useDataProtectionKeyChain`. So are `copyWith` of `IOSOptions` and `MacOsOptions`, and `UNSUPPORTED_PLATFORM`.
+* the options of versions 9 and 10 are accepted again, as deprecated options: `encryptedSharedPreferences`, `sharedPreferencesName`, `RSA_ECB_PKCS1Padding`, `AES_CBC_PKCS7Padding` and `useDataProtectionKeyChain`. So are `copyWith` of `IOSOptions` and `MacOsOptions`, and `UNSUPPORTED_PLATFORM`. With one of the old ciphers, data is always migrated, also with `migrateOnAlgorithmChange: false`, because it would be deleted otherwise.
 
 ### ⚠ Behavior changes
 
@@ -34,7 +34,7 @@ Coming from flutter_secure_storage 9, 10 or 11: change the dependency and the im
 * **android:** for native code that uses the `FlutterSecureStorage` class: `delete` and `deleteAll` declare `throws Exception`, and `isBiometricAvailable()` and `isDeviceSecure()` are no longer public.
 * **darwin:** see the changelog of `enhanced_secure_storage_darwin`. Among others, a write fails instead of storing a value with less protection than requested.
 * **windows:** see the changelog of `enhanced_secure_storage_windows`. Reading data that can't be decrypted returns an error instead of being treated as an empty store.
-* **linux:** see the changelog of `enhanced_secure_storage_linux`. Data that can't be read returns an error instead of `null`.
+* **linux:** see the changelog of `enhanced_secure_storage_linux`. Data that can't be read returns an error instead of `null`. Errors no longer abort the app with Flutter 3.50.
 * **web:** `read` throws a `PlatformException` with code `decryption_failed` if a value can't be decrypted. `readAll` leaves such values out, and throws if it can't decrypt any.
 
 
