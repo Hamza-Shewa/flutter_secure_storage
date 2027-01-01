@@ -46,7 +46,8 @@ enum AccessControlFlag {
   /// Constraint to access an item with either biometry or passcode.
   userPresence,
 
-  /// Constraint to access an item with a paired watch.
+  /// Constraint to access an item with a paired Apple Watch.
+  /// Needs iOS 18 or macOS 10.15. On older versions a write fails.
   watch,
 
   /// Combine multiple constraints with an OR operation.
@@ -97,9 +98,10 @@ abstract class AppleOptions extends Options {
   /// Specifies the app group for shared access. Allows multiple apps in the
   /// same app group to access the item.
   ///
-  /// Note for macOS: This attribute applies to macOS keychain items only if
-  /// you also set a value of true for the kSecUseDataProtectionKeychain key,
-  /// the kSecAttrSynchronizable key, or both.
+  /// Note for macOS: this only applies when
+  /// `MacOsOptions.usesDataProtectionKeychain` is true (the default), and is
+  /// ignored otherwise. The group must be listed in the app's
+  /// `keychain-access-groups` entitlement.
   final String? groupId;
 
   /// `kSecAttrAccessible`: **Shared**.
@@ -111,6 +113,12 @@ abstract class AppleOptions extends Options {
   /// `kSecAttrSynchronizable`: **Shared**.
   /// Indicates whether the keychain item should be synchronized with iCloud.
   /// `true` enables synchronization, `false` disables it.
+  ///
+  /// The synchronized and the local item are separate items. Writing with
+  /// `false` does not remove a copy that was synchronized earlier.
+  ///
+  /// Items with [accessControlFlags] cannot sync: combining the two makes a
+  /// write fail. With [useSecureEnclave] this option is ignored.
   final bool synchronizable;
 
   /// `kSecAttrLabel`: **Unique**.
@@ -139,23 +147,22 @@ abstract class AppleOptions extends Options {
   final bool? isNegative;
 
   /// `kSecAttrCreationDate`: **Unique**.
-  /// The creation date of the keychain item. Automatically set by the system
-  /// when an item is created.
+  /// Has no effect: the system sets the creation date of an item, and this
+  /// value is not used.
   final DateTime? creationDate;
 
   /// `kSecAttrModificationDate`: **Unique**.
-  /// The last modification date of the keychain item. Automatically updated
-  /// when an item is modified.
+  /// Has no effect: the system sets the modification date of an item, and this
+  /// value is not used.
   final DateTime? lastModifiedDate;
 
   /// `kSecMatchLimit`: **Action-Specific**.
-  /// Specifies the maximum number of results to return in a query.
-  /// For example, `1` for a single result, or `all` for all matching results.
+  /// Has no effect: `readAll` always returns all items.
   final int? resultLimit;
 
   /// `kSecReturnPersistentRef`: **Action-Specific**.
-  /// Indicates whether to return a persistent reference to the keychain item.
-  /// Used for persistent access across app sessions.
+  /// Has no effect: a persistent reference is binary data, which this plugin's
+  /// string based API cannot return. Reads always return the stored value.
   final bool? shouldReturnPersistentReference;
 
   /// `kSecUseAuthenticationUI`: **Shared**.
@@ -181,9 +188,17 @@ abstract class AppleOptions extends Options {
   /// - `biometryAny`: Allows access with any enrolled biometrics.
   /// - `biometryCurrentSet`: Requires currently enrolled biometrics.
   /// - `devicePasscode`: Requires device passcode authentication.
-  /// - `watch`: Allows access with a paired Apple Watch.
+  /// - `watch`: Allows access with a paired Apple Watch (iOS 18, macOS 10.15).
   /// - `privateKeyUsage`: Enables use of a private key for signing operations.
   /// - `applicationPassword`: Uses an app-defined password for encryption.
+  ///
+  /// **Restrictions:**
+  /// - A write fails, and stores nothing, when the flags cannot be applied,
+  ///   when [synchronizable] is true, or on macOS when
+  ///   `MacOsOptions.usesDataProtectionKeychain` is false.
+  /// - Items that were stored without flags, or with other flags, get the
+  ///   configured flags the next time they are written.
+  /// - Face ID needs `NSFaceIDUsageDescription` in the iOS app's `Info.plist`.
   ///
   final List<AccessControlFlag> accessControlFlags;
 
@@ -193,11 +208,17 @@ abstract class AppleOptions extends Options {
   /// - Data is encrypted with a per-item AES key that is wrapped by an
   ///   Enclave-backed private key. Access is gated by [accessControlFlags]
   ///   (e.g. Face ID/Touch ID/passcode via `userPresence`).
-  /// - If the device or simulator does not support Secure Enclave or unwrap
-  ///   fails, the plugin gracefully falls back to standard Keychain storage
-  ///   using your configured [accessControlFlags].
-  /// - iCloud Keychain sync (synchronizable) is ignored when using Enclave
+  /// - Without [accessControlFlags], `userPresence` is used.
+  /// - If the device or simulator has no Secure Enclave, the value is stored in
+  ///   the standard Keychain instead, still protected by the same access
+  ///   control flags.
+  /// - A value that cannot be decrypted, for example because the Enclave key
+  ///   was lost, results in an error and not in `null`.
+  /// - Values stored without this option stay readable, and are encrypted the
+  ///   next time they are written.
+  /// - iCloud Keychain sync ([synchronizable]) is ignored when using Enclave
   ///   since keys are device-bound.
+  /// - On macOS, `MacOsOptions.usesDataProtectionKeychain` must be true.
   final bool useSecureEnclave;
 
   @override

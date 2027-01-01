@@ -74,7 +74,11 @@ class FlutterSecureStorageWindows extends FlutterSecureStoragePlatform {
   /// The platform-specific storage implementation for Windows, using DPAPI.
   final MapStorage _storage;
 
-  final _lock = _AsyncLock();
+  // Static, because every instance works on the same file.
+  static final _lock = _AsyncLock();
+
+  Future<T> _synchronized<T>(Future<T> Function() fn) =>
+      _lock.run(() => _storage.synchronized(fn));
 
   /// Registers this plugin.
   static void registerWith() {
@@ -86,7 +90,7 @@ class FlutterSecureStorageWindows extends FlutterSecureStoragePlatform {
     required String key,
     required Map<String, String> options,
   }) =>
-      _lock.run(() async {
+      _synchronized(() async {
         final map = await _storage.load(options);
         if (map.containsKey(key)) {
           return true;
@@ -104,7 +108,7 @@ class FlutterSecureStorageWindows extends FlutterSecureStoragePlatform {
     required String key,
     required Map<String, String> options,
   }) =>
-      _lock.run(() async {
+      _synchronized(() async {
         final map = await _storage.load(options);
         final initialSize = map.length;
         map.remove(key);
@@ -119,7 +123,7 @@ class FlutterSecureStorageWindows extends FlutterSecureStoragePlatform {
 
   @override
   Future<void> deleteAll({required Map<String, String> options}) =>
-      _lock.run(() async {
+      _synchronized(() async {
         await _storage.clear(options);
 
         if (options.useBackwardCompatibility) {
@@ -132,7 +136,7 @@ class FlutterSecureStorageWindows extends FlutterSecureStoragePlatform {
     required String key,
     required Map<String, String> options,
   }) =>
-      _lock.run(() async {
+      _synchronized(() async {
         final map = await _storage.load(options);
 
         var result = map[key];
@@ -148,8 +152,10 @@ class FlutterSecureStorageWindows extends FlutterSecureStoragePlatform {
             }
           }
 
-          // Clear old entry.
-          await _backwardCompatible.delete(key: key, options: options);
+          if (result != null) {
+            // Clear old entry.
+            await _backwardCompatible.delete(key: key, options: options);
+          }
         }
 
         return result;
@@ -159,7 +165,7 @@ class FlutterSecureStorageWindows extends FlutterSecureStoragePlatform {
   Future<Map<String, String>> readAll({
     required Map<String, String> options,
   }) =>
-      _lock.run(() async {
+      _synchronized(() async {
         final map = await _storage.load(options);
         if (!options.useBackwardCompatibility) {
           // Just return a map.
@@ -179,8 +185,10 @@ class FlutterSecureStorageWindows extends FlutterSecureStoragePlatform {
         // Write back now, so the value should be retrieved from JSON file next.
         await _storage.save(map, options);
 
-        // Clear old entries.
-        await _backwardCompatible.deleteAll(options: options);
+        // Clear old entries, but only those that were just saved.
+        for (final key in compatible.keys) {
+          await _backwardCompatible.delete(key: key, options: options);
+        }
 
         return map;
       });
@@ -191,8 +199,17 @@ class FlutterSecureStorageWindows extends FlutterSecureStoragePlatform {
     required String value,
     required Map<String, String> options,
   }) =>
-      _lock.run(() async {
-        final map = await _storage.load(options);
+      _synchronized(() async {
+        Map<String, String> map;
+        try {
+          map = await _storage.load(options);
+        } on Exception catch (e) {
+          if (!_isDamaged(e)) {
+            rethrow;
+          }
+          await _storage.setAside(options);
+          map = {};
+        }
         map[key] = value;
         await _storage.save(map, options);
 
@@ -248,6 +265,53 @@ abstract class MapStorage {
   /// Parameters:
   /// - [options]: A map of options to customize the clear operation.
   FutureOr<void> clear(Map<String, String> options);
+
+  /// Keeps damaged contents out of the way, so that a new map can be saved.
+  ///
+  /// Parameters:
+  /// - [options]: A map of options to customize the operation.
+  FutureOr<void> setAside(Map<String, String> options) {}
+
+  /// Runs [fn] while no other user of the storage medium can change it.
+  Future<T> synchronized<T>(Future<T> Function() fn) => fn();
+}
+
+/// Whether [error] proves that the contents are damaged.
+///
+/// Other failures of `CryptUnprotectData` can be temporary (for example a
+/// master key that is not available right now), so they don't count.
+bool _isDamaged(Exception error) =>
+    error is FormatException ||
+    error is WindowsException &&
+        (error.hr == ERROR_INVALID_DATA.toHRESULT() ||
+            error.hr == ERROR_INVALID_PARAMETER.toHRESULT());
+
+bool _isNotFound(FileSystemException error) => const {
+      ERROR_FILE_NOT_FOUND,
+      ERROR_PATH_NOT_FOUND,
+    }.contains(error.osError?.errorCode);
+
+/// Runs [fn] again for a short while when another process, such as a virus
+/// scanner, is using the file.
+///
+/// Replacing or deleting a file that is in use can also be reported as
+/// `ERROR_ACCESS_DENIED`.
+Future<T> _retryWhileInUse<T>(Future<T> Function() fn) async {
+  const inUse = {
+    ERROR_ACCESS_DENIED,
+    ERROR_SHARING_VIOLATION,
+    ERROR_LOCK_VIOLATION,
+  };
+  for (var delay = 10;; delay *= 2) {
+    try {
+      return await fn();
+    } on FileSystemException catch (e) {
+      if (delay > 320 || !inUse.contains(e.osError?.errorCode)) {
+        rethrow;
+      }
+    }
+    await Future<void>.delayed(Duration(milliseconds: delay));
+  }
 }
 
 /// The file name used to store encrypted JSON data.
@@ -263,19 +327,19 @@ const String encryptedJsonFileName = 'flutter_secure_storage.dat';
 @visibleForTesting
 class DpapiJsonFileMapStorage extends MapStorage {
   /// Creates an instance of `DpapiJsonFileMapStorage`.
-  DpapiJsonFileMapStorage();
+  DpapiJsonFileMapStorage({this.lockTimeout = const Duration(seconds: 10)});
 
-  /// Retrieves the canonical path to the encrypted JSON file used for storage.
+  /// How long to wait for another isolate or process to finish its operation.
+  final Duration lockTimeout;
+
+  /// Retrieves the path to the encrypted JSON file used for storage.
   ///
   /// This method constructs the file path based on the application's support
   /// directory.
-  ///
-  /// Returns:
-  /// - A [FutureOr] resolving to the canonical file path as a string.
-  FutureOr<String> _getJsonFilePath() async {
+  Future<String> _getJsonFilePath() async {
     final appDataDirectory = await getApplicationSupportDirectory();
 
-    return path.canonicalize(
+    return path.normalize(
       path.join(
         appDataDirectory.path,
         encryptedJsonFileName,
@@ -283,24 +347,63 @@ class DpapiJsonFileMapStorage extends MapStorage {
     );
   }
 
+  /// Retrieves the encrypted JSON file used for storage.
+  ///
+  /// Versions up to 4.2.2 used a lowercased path. That is another directory
+  /// when lowercasing changes more than the case (Turkish \u0130), so a file
+  /// that is only there stays in use.
+  Future<File> _getJsonFile() async {
+    final jsonFilePath = await _getJsonFilePath();
+    final file = File(jsonFilePath);
+    final lowercased = File(path.canonicalize(jsonFilePath));
+    return !file.existsSync() && lowercased.existsSync() ? lowercased : file;
+  }
+
+  @override
+  Future<T> synchronized<T>(Future<T> Function() fn) async {
+    final file = File('${await _getJsonFilePath()}.lock');
+    await file.parent.create(recursive: true);
+    final lockFile =
+        await _retryWhileInUse(() => file.open(mode: FileMode.append));
+    try {
+      final waited = Stopwatch()..start();
+      while (true) {
+        try {
+          await lockFile.lock();
+          break;
+        } on FileSystemException catch (e) {
+          // Don't use a blocking lock: it can't be given up.
+          if (e.osError?.errorCode != ERROR_LOCK_VIOLATION ||
+              waited.elapsed >= lockTimeout) {
+            rethrow;
+          }
+        }
+        await Future<void>.delayed(const Duration(milliseconds: 10));
+      }
+      try {
+        return await fn();
+      } finally {
+        await lockFile.unlock();
+      }
+    } finally {
+      await lockFile.close();
+    }
+  }
+
   @override
   FutureOr<Map<String, String>> load(Map<String, String> options) async {
-    final file = File(await _getJsonFilePath());
-    if (!file.existsSync()) {
-      return {};
-    }
+    final file = await _getJsonFile();
 
     late final Uint8List encryptedText;
     try {
-      encryptedText = await file.readAsBytes();
+      encryptedText = await _retryWhileInUse(file.readAsBytes);
     } on FileSystemException catch (e) {
-      // Another process has been deleted a file or parent directory
-      // since previous File.exists() call.
-      // We can ignore it.
-      debugPrint(
-        'Reading file has been deleted by another process. $e',
-      );
-      return {};
+      if (_isNotFound(e)) {
+        return {};
+      }
+      // Never report a file that can't be read as empty: the next save would
+      // replace it.
+      rethrow;
     }
 
     late final String plainText;
@@ -361,18 +464,11 @@ class DpapiJsonFileMapStorage extends MapStorage {
         }
       });
     } on FormatException catch (e) {
-      // A file content should be malformed.
-      debugPrint(
-        'Failed to decrypt data: $e Delete corrupt file: ${file.path}',
-      );
-      await file.delete();
-      rethrow;
+      // Don't rethrow: its source is the decrypted data, already freed here.
+      debugPrint('Failed to decode data. File: ${file.path}');
+      throw FormatException('Data is not valid UTF-8.', null, e.offset);
     } on WindowsException catch (e) {
-      // A file content should be malformed.
-      debugPrint(
-        'Failed to decrypt data: $e Delete corrupt file: ${file.path}',
-      );
-      await file.delete();
+      debugPrint('Failed to decrypt data: $e File: ${file.path}');
       rethrow;
     }
 
@@ -380,20 +476,13 @@ class DpapiJsonFileMapStorage extends MapStorage {
     try {
       decoded = jsonDecode(plainText);
     } on FormatException catch (e) {
-      // A file content should be malformed.
-      debugPrint(
-        'Failed to parse JSON: $e Delete corrupt file: ${file.path}',
-      );
-      await file.delete();
-      rethrow;
+      // Don't print the exception: it contains the decrypted text.
+      debugPrint('Failed to parse JSON. File: ${file.path}');
+      throw FormatException('JSON is malformed.', null, e.offset);
     }
 
     if (decoded is! Map) {
-      debugPrint(
-        'Failed to parse JSON: Not an object. Delete corrupt file: '
-        '${file.path}',
-      );
-      await file.delete();
+      debugPrint('Failed to parse JSON: Not an object. File: ${file.path}');
       throw const FormatException('JSON is not an object.');
     }
 
@@ -409,7 +498,7 @@ class DpapiJsonFileMapStorage extends MapStorage {
     Map<String, String> data,
     Map<String, String> options,
   ) async {
-    final file = File(await _getJsonFilePath());
+    final file = await _getJsonFile();
     final json = jsonEncode(data);
     final plainText = utf8.encode(json);
 
@@ -453,22 +542,14 @@ class DpapiJsonFileMapStorage extends MapStorage {
         final encryptedText = encryptedTextBlob.ref.pbData
             .asTypedList(encryptedTextBlob.ref.cbData);
 
-        // Loop to handle race condition.
-        while (true) {
-          try {
-            await (await file.create(recursive: true))
-                .writeAsBytes(encryptedText, flush: true);
-            // If success, finish loop.
-            break;
-          } on FileSystemException catch (e) {
-            // Another process has been deleted a file or parent directory
-            // since previous File.create() call.
-            // We will retry writing.
-            debugPrint(
-              'Reading file has been deleted by another process. $e',
-            );
-          }
-        }
+        // Replace the file in one step, so that a crash can't leave a
+        // truncated one.
+        final tempFile = File('${file.path}.tmp');
+        await _retryWhileInUse(() async {
+          await tempFile.create(recursive: true);
+          await tempFile.writeAsBytes(encryptedText, flush: true);
+          await tempFile.rename(file.path);
+        });
       } finally {
         if (encryptedTextBlob.ref.pbData.address != NULL) {
           final Win32Result(value: localFreeResult, error: localFreeError) =
@@ -485,18 +566,36 @@ class DpapiJsonFileMapStorage extends MapStorage {
   }
 
   @override
+  FutureOr<void> setAside(Map<String, String> options) async {
+    final file = await _getJsonFile();
+    var target = File('${file.path}.corrupt');
+    for (var i = 1; target.existsSync(); i++) {
+      target = File('${file.path}.corrupt.$i');
+    }
+    debugPrint('Moving damaged file to: ${target.path}');
+    await _retryWhileInUse(() => file.rename(target.path));
+  }
+
+  @override
   FutureOr<void> clear(Map<String, String> options) async {
-    final file = File(await _getJsonFilePath());
-    if (file.existsSync()) {
-      try {
-        await file.delete();
-      } on FileSystemException catch (e) {
-        // Another process has been deleted a file or parent directory
-        // since previous File.exists() call.
-        // We can ignore it.
-        debugPrint(
-          'Deleting file has been deleted by another process. $e',
-        );
+    final jsonFilePath = await _getJsonFilePath();
+    // The lowercased path is usually the same file, see _getJsonFile().
+    for (final filePath in {jsonFilePath, path.canonicalize(jsonFilePath)}) {
+      await _delete(File(filePath));
+      await _delete(File('$filePath.tmp'));
+      await _delete(File('$filePath.corrupt'));
+      for (var i = 1; File('$filePath.corrupt.$i').existsSync(); i++) {
+        await _delete(File('$filePath.corrupt.$i'));
+      }
+    }
+  }
+
+  Future<void> _delete(File file) async {
+    try {
+      await _retryWhileInUse(file.delete);
+    } on FileSystemException catch (e) {
+      if (!_isNotFound(e)) {
+        rethrow;
       }
     }
   }

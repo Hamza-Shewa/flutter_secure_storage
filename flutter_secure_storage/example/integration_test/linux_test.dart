@@ -42,6 +42,13 @@ void main() {
         expect(await _storage.read(key: 'nonexistent'), isNull);
       });
 
+      testWidgets('empty string is not read back as null', (_) async {
+        await _storage.write(key: 'empty', value: '');
+        expect(await _storage.read(key: 'empty'), '');
+        expect(await _storage.containsKey(key: 'empty'), isTrue);
+        expect(await _storage.readAll(), {'empty': ''});
+      });
+
       testWidgets('overwrite returns new value', (_) async {
         await _storage.write(key: 'k', value: 'first');
         await _storage.write(key: 'k', value: 'second');

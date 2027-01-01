@@ -1,5 +1,18 @@
 # Changelog
 
+## Unreleased
+
+### Behavior changes
+
+* A read of a file that can't be opened or decrypted returns an error, and the file is kept. It used to count as an empty store, and the next write replaced it.
+* `write()` moves a file that is proven damaged to `flutter_secure_storage.dat.corrupt` and starts an empty store. For any other failure it returns the error and changes nothing.
+* `deleteAll()` starts over. It also deletes the `.corrupt` files.
+
+### Bug fixes
+
+* The storage file is replaced in one step, so a crash or a full disk during a write no longer loses all values.
+* Data of older versions that could not be migrated stays where it is, instead of being deleted.
+
 ## 4.2.2
 Fixed `deleteAll` and `containsKey` not acquiring the mutex lock, which could cause data races under concurrent access.
 

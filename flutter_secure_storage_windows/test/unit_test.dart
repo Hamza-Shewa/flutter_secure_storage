@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:ffi';
 import 'dart:io';
+import 'dart:isolate';
 
 import 'package:ffi/ffi.dart';
 import 'package:flutter/services.dart';
@@ -35,7 +36,7 @@ void main() {
           .whereType<File>()
           .where(
             (f) =>
-                path.basename(f.path) == encryptedJsonFileName ||
+                path.basename(f.path).startsWith(encryptedJsonFileName) ||
                 f.path.endsWith('.secure'),
           )
           .forEach((f) => f.deleteSync());
@@ -435,20 +436,18 @@ void main() {
         const oldValue = 'VALUE2';
 
         var readAllCalled = 0;
-        var deleteAllCalled = 0;
+        final migrated = <Object?>[];
         var onInit = true;
         final target = createTarget((call) async {
           switch (call.method) {
             case 'readAll':
               readAllCalled++;
-              return deleteAllCalled > 0 ? {} : {oldKey: oldValue};
-            case 'deleteAll':
-              deleteAllCalled++;
-              return null;
+              return migrated.isNotEmpty ? {} : {oldKey: oldValue};
             case 'delete':
-              if (onInit) {
-                return null;
+              if (!onInit) {
+                migrated.add((call.arguments as Map<Object?, Object?>)['key']);
               }
+              return null;
           }
           fail('Unexpected method call: ${call.method}');
         });
@@ -460,14 +459,14 @@ void main() {
         expect(result1[oldKey], oldValue);
         expect(result1[newKey], newValue);
         expect(readAllCalled, 1);
-        expect(deleteAllCalled, 1);
+        expect(migrated, [oldKey]);
 
         final result2 = await target.readAll(options: options);
         expect(result2.length, 2);
         expect(result2[oldKey], oldValue);
         expect(result2[newKey], newValue);
         expect(readAllCalled, 2);
-        expect(deleteAllCalled, 1);
+        expect(migrated, [oldKey]);
       }),
     );
 
@@ -480,20 +479,18 @@ void main() {
         const oldValue = 'VALUE2';
 
         var readAllCalled = 0;
-        var deleteAllCalled = 0;
+        final migrated = <Object?>[];
         var onInit = true;
         final target = createTarget((call) async {
           switch (call.method) {
             case 'readAll':
               readAllCalled++;
-              return deleteAllCalled > 0 ? {} : {oldKey: oldValue};
-            case 'deleteAll':
-              deleteAllCalled++;
-              return null;
+              return migrated.isNotEmpty ? {} : {oldKey: oldValue};
             case 'delete':
-              if (onInit) {
-                return null;
+              if (!onInit) {
+                migrated.add((call.arguments as Map<Object?, Object?>)['key']);
               }
+              return null;
           }
           fail('Unexpected method call: ${call.method}');
         });
@@ -505,14 +502,14 @@ void main() {
         expect(result1[oldKey], newValue);
         expect(result1[newKey], newValue);
         expect(readAllCalled, 1);
-        expect(deleteAllCalled, 1);
+        expect(migrated, [oldKey]);
 
         final result2 = await target.readAll(options: options);
         expect(result2.length, 1);
         expect(result1[oldKey], newValue);
         expect(result1[newKey], newValue);
         expect(readAllCalled, 2);
-        expect(deleteAllCalled, 1);
+        expect(migrated, [oldKey]);
       }),
     );
 
@@ -524,23 +521,19 @@ void main() {
 
         var readCalled = 0;
         var readAllCalled = 0;
-        var deleteAllCalled = 0;
         var deleteCalled = 0;
         final target = createTarget((call) async {
           switch (call.method) {
             case 'read':
               readCalled++;
-              return deleteAllCalled > 0
+              return deleteCalled > 0
                   ? null
                   : (call.arguments as Map<Object?, Object?>)['key'] == oldKey
                       ? oldValue
                       : null;
             case 'readAll':
               readAllCalled++;
-              return deleteAllCalled > 0 ? {} : {oldKey: oldValue};
-            case 'deleteAll':
-              deleteAllCalled++;
-              return null;
+              return deleteCalled > 0 ? {} : {oldKey: oldValue};
             case 'delete':
               deleteCalled++;
               return null;
@@ -555,24 +548,21 @@ void main() {
         expect(result1[oldKey], oldValue);
         expect(readCalled, 0);
         expect(readAllCalled, 1);
-        expect(deleteAllCalled, 1);
-        expect(deleteCalled, 0);
+        expect(deleteCalled, 1);
 
         final result2 = await target.readAll(options: options);
         expect(result2.length, 1);
         expect(result2[oldKey], oldValue);
         expect(readCalled, 0);
         expect(readAllCalled, 2);
-        expect(deleteAllCalled, 1);
-        expect(deleteCalled, 0);
+        expect(deleteCalled, 1);
 
         final result3 = await target.read(key: oldKey, options: options);
         expect(result3, oldValue);
         // auto-migrated
         expect(readCalled, 0);
         expect(readAllCalled, 2);
-        expect(deleteAllCalled, 1);
-        expect(deleteCalled, 1);
+        expect(deleteCalled, 2);
       }),
     );
 
@@ -583,20 +573,18 @@ void main() {
         const newValue = 'VALUE1';
 
         var readAllCalled = 0;
-        var deleteAllCalled = 0;
+        final migrated = <Object?>[];
         var onInit = true;
         final target = createTarget((call) async {
           switch (call.method) {
             case 'readAll':
               readAllCalled++;
               return <String, String>{};
-            case 'deleteAll':
-              deleteAllCalled++;
-              return null;
             case 'delete':
-              if (onInit) {
-                return null;
+              if (!onInit) {
+                migrated.add((call.arguments as Map<Object?, Object?>)['key']);
               }
+              return null;
           }
           fail('Unexpected method call: ${call.method}');
         });
@@ -607,13 +595,13 @@ void main() {
         expect(result1.length, 1);
         expect(result1[newKey], newValue);
         expect(readAllCalled, 1);
-        expect(deleteAllCalled, 0);
+        expect(migrated, isEmpty);
 
         final result2 = await target.readAll(options: options);
         expect(result2.length, 1);
         expect(result1[newKey], newValue);
         expect(readAllCalled, 2);
-        expect(deleteAllCalled, 0);
+        expect(migrated, isEmpty);
       }),
     );
 
@@ -630,22 +618,20 @@ void main() {
         const oldValue2 = 'VALUE4';
 
         var readAllCalled = 0;
-        var deleteAllCalled = 0;
+        final migrated = <Object?>[];
         var onInit = true;
         final target = createTarget((call) async {
           switch (call.method) {
             case 'readAll':
               readAllCalled++;
-              return deleteAllCalled > 0
+              return migrated.isNotEmpty
                   ? {}
                   : {oldKey1: oldValue1, oldKey2: oldValue2};
-            case 'deleteAll':
-              deleteAllCalled++;
-              return null;
             case 'delete':
-              if (onInit) {
-                return null;
+              if (!onInit) {
+                migrated.add((call.arguments as Map<Object?, Object?>)['key']);
               }
+              return null;
           }
           fail('Unexpected method call: ${call.method}');
         });
@@ -660,7 +646,7 @@ void main() {
         expect(result1[oldKey1], oldValue1);
         expect(result1[oldKey2], newValue1);
         expect(readAllCalled, 1);
-        expect(deleteAllCalled, 1);
+        expect(migrated, [oldKey1, oldKey2]);
 
         final result2 = await target.readAll(options: options);
         expect(result2.length, 3);
@@ -669,7 +655,7 @@ void main() {
         expect(result1[oldKey1], oldValue1);
         expect(result1[oldKey2], newValue1);
         expect(readAllCalled, 2);
-        expect(deleteAllCalled, 1);
+        expect(migrated, [oldKey1, oldKey2]);
       }),
     );
 
@@ -802,12 +788,33 @@ void main() {
         final result1 = await target.read(key: key, options: options);
         expect(result1, isNull);
         expect(readCalled, 1);
-        expect(deleteCalled, 1);
+        expect(deleteCalled, 0);
 
         final result2 = await target.read(key: key, options: options);
         expect(result2, isNull);
         expect(readCalled, 2);
-        expect(deleteCalled, 2);
+        expect(deleteCalled, 0);
+      }),
+    );
+
+    test(
+      'read - a legacy error is reported and deletes nothing',
+      () => withFfi(() async {
+        final calls = <String>[];
+        final target = createTarget((call) async {
+          calls.add(call.method);
+          throw PlatformException(code: 'legacy', message: call.method);
+        });
+        final options = createOptions();
+        await expectLater(
+          target.read(key: 'KEY', options: options),
+          throwsA(isA<PlatformException>()),
+        );
+        await expectLater(
+          target.readAll(options: options),
+          throwsA(isA<PlatformException>()),
+        );
+        expect(calls, ['read', 'readAll']);
       }),
     );
 
@@ -1309,12 +1316,17 @@ void main() {
             storage.load({}),
             throwsA(isA<WindowsException>()),
           );
-          // load() deletes the corrupt file on WindowsException.
-          expect(file.existsSync(), isFalse);
+          // The only copy must stay where it is.
+          expect(file.existsSync(), isTrue);
         } finally {
           if (file.existsSync()) await file.delete();
         }
       }),
+    );
+
+    // The source would be the decrypted data.
+    final throwsWithoutSource = throwsA(
+      isA<FormatException>().having((e) => e.source, 'source', isNull),
     );
 
     test(
@@ -1331,9 +1343,9 @@ void main() {
           );
 
           final storage = DpapiJsonFileMapStorage();
-          await expectLater(storage.load({}), throwsFormatException);
-          // load() deletes the corrupt file on FormatException.
-          expect(file.existsSync(), isFalse);
+          await expectLater(storage.load({}), throwsWithoutSource);
+          // The only copy must stay where it is.
+          expect(file.existsSync(), isTrue);
         } finally {
           if (file.existsSync()) await file.delete();
         }
@@ -1352,9 +1364,9 @@ void main() {
           );
 
           final storage = DpapiJsonFileMapStorage();
-          await expectLater(storage.load({}), throwsFormatException);
-          // load() deletes the corrupt file on FormatException.
-          expect(file.existsSync(), isFalse);
+          await expectLater(storage.load({}), throwsWithoutSource);
+          // The only copy must stay where it is.
+          expect(file.existsSync(), isTrue);
         } finally {
           if (file.existsSync()) await file.delete();
         }
@@ -1375,13 +1387,342 @@ void main() {
 
           final storage = DpapiJsonFileMapStorage();
           await expectLater(storage.load({}), throwsFormatException);
-          // load() deletes the corrupt file on the non-Map check.
-          expect(file.existsSync(), isFalse);
+          // The only copy must stay where it is.
+          expect(file.existsSync(), isTrue);
         } finally {
           if (file.existsSync()) await file.delete();
         }
       }),
     );
+  });
+
+  group('Files that are in use, damaged or shared', () {
+    const options = {'useBackwardCompatibility': 'false'};
+    late File file;
+
+    setUp(() async {
+      final dir = await getApplicationSupportDirectory();
+      file = File(path.join(dir.path, encryptedJsonFileName));
+    });
+
+    Future<void> writeBytes(List<int> bytes) async {
+      await file.create(recursive: true);
+      await file.writeAsBytes(bytes, flush: true);
+    }
+
+    test(
+      'a file that is in use is not reported as empty or replaced',
+      () => withFfi(() async {
+        final target = ffi.FlutterSecureStorageWindows();
+        await target.write(key: 'KEY', value: 'VALUE', options: options);
+
+        final release = _lockExclusively(file);
+        try {
+          await expectLater(
+            target.read(key: 'KEY', options: options),
+            throwsA(isA<FileSystemException>()),
+          );
+          await expectLater(
+            target.write(key: 'KEY2', value: 'VALUE2', options: options),
+            throwsA(isA<FileSystemException>()),
+          );
+        } finally {
+          release();
+        }
+
+        expect(await target.readAll(options: options), {'KEY': 'VALUE'});
+      }),
+    );
+
+    test(
+      'waits for a file that is in use for a moment',
+      () => withFfi(() async {
+        final target = ffi.FlutterSecureStorageWindows();
+        await target.write(key: 'KEY', value: 'VALUE', options: options);
+
+        Timer(const Duration(milliseconds: 100), _lockExclusively(file));
+        expect(await target.read(key: 'KEY', options: options), 'VALUE');
+
+        Timer(const Duration(milliseconds: 100), _lockExclusively(file));
+        await target.write(key: 'KEY2', value: 'VALUE2', options: options);
+        expect(
+          await target.readAll(options: options),
+          {'KEY': 'VALUE', 'KEY2': 'VALUE2'},
+        );
+      }),
+    );
+
+    test(
+      'deleteAll reports a file that it could not delete',
+      () => withFfi(() async {
+        final target = ffi.FlutterSecureStorageWindows();
+        await target.write(key: 'KEY', value: 'VALUE', options: options);
+
+        final release = _lockExclusively(file);
+        try {
+          await expectLater(
+            target.deleteAll(options: options),
+            throwsA(isA<FileSystemException>()),
+          );
+        } finally {
+          release();
+        }
+
+        await target.deleteAll(options: options);
+        expect(file.existsSync(), isFalse);
+      }),
+    );
+
+    test(
+      'write to a read-only file fails and does not block later calls',
+      () => withFfi(() async {
+        final target = ffi.FlutterSecureStorageWindows();
+        await target.write(key: 'KEY', value: 'VALUE', options: options);
+
+        _setReadOnly(file, readOnly: true);
+        try {
+          await expectLater(
+            target.write(key: 'KEY', value: 'NEW', options: options),
+            throwsA(isA<FileSystemException>()),
+          );
+          expect(await target.read(key: 'KEY', options: options), 'VALUE');
+        } finally {
+          _setReadOnly(file, readOnly: false);
+        }
+
+        await target.write(key: 'KEY', value: 'NEW', options: options);
+        expect(await target.read(key: 'KEY', options: options), 'NEW');
+      }),
+      timeout: const Timeout(Duration(seconds: 15)),
+    );
+
+    test(
+      'write never changes the existing file in place',
+      () => withFfi(() async {
+        final target = ffi.FlutterSecureStorageWindows();
+        await target.write(key: 'KEY', value: 'VALUE', options: options);
+        final before = file.readAsBytesSync();
+
+        // A second name for the same contents shows what happens to them.
+        final link = File('${file.path}.link');
+        Process.runSync('cmd', ['/c', 'mklink', '/H', link.path, file.path]);
+        expect(link.readAsBytesSync(), before);
+
+        await target.write(key: 'KEY', value: 'NEW', options: options);
+        expect(link.readAsBytesSync(), before);
+        expect(await target.read(key: 'KEY', options: options), 'NEW');
+        expect(File('${file.path}.tmp').existsSync(), isFalse);
+      }),
+    );
+
+    for (final MapEntry(key: name, value: createBytes) in {
+      'empty': () => <int>[],
+      'garbage': () => [0, 1, 2, 3, 4],
+      'truncated': () {
+        final bytes = _dpApiEncrypt(utf8.encode('{"KEY":"VALUE"}'));
+        return bytes.sublist(0, bytes.length - 20);
+      },
+      'not JSON': () => _dpApiEncrypt(utf8.encode('secret text')),
+    }.entries) {
+      test(
+        'damaged file ($name) - errors until a write keeps it aside',
+        () => withFfi(() async {
+          final bytes = createBytes();
+          await writeBytes(bytes);
+          final target = ffi.FlutterSecureStorageWindows();
+
+          for (final operation in [
+            () => target.read(key: 'KEY', options: options),
+            () => target.containsKey(key: 'KEY', options: options),
+            () => target.readAll(options: options),
+            () => target.delete(key: 'KEY', options: options),
+            () => target.read(key: 'KEY', options: options),
+          ]) {
+            await expectLater(
+              operation(),
+              throwsA(
+                isA<Exception>().having(
+                  (e) => '$e',
+                  'text',
+                  isNot(contains('secret text')),
+                ),
+              ),
+            );
+          }
+          expect(file.readAsBytesSync(), bytes);
+
+          await target.write(key: 'NEW', value: 'VALUE', options: options);
+          expect(await target.readAll(options: options), {'NEW': 'VALUE'});
+          expect(File('${file.path}.corrupt').readAsBytesSync(), bytes);
+        }),
+      );
+    }
+
+    test(
+      'an earlier damaged file is not overwritten, deleteAll removes all',
+      () => withFfi(() async {
+        final target = ffi.FlutterSecureStorageWindows();
+        for (var i = 0; i < 3; i++) {
+          await writeBytes([0, 0, 0, 0, i]);
+          await target.write(key: 'KEY', value: '$i', options: options);
+        }
+        expect(
+          [
+            for (final suffix in ['', '.1', '.2'])
+              File('${file.path}.corrupt$suffix').readAsBytesSync().last,
+          ],
+          [0, 1, 2],
+        );
+
+        await writeBytes([0]);
+        await target.deleteAll(options: options);
+        expect(
+          file.parent
+              .listSync()
+              .map((f) => path.basename(f.path))
+              .where((name) => name.startsWith(encryptedJsonFileName)),
+          ['$encryptedJsonFileName.lock'],
+        );
+        expect(await target.readAll(options: options), isEmpty);
+      }),
+    );
+
+    test(
+      'a file whose key is not available stays in use',
+      () => withFfi(() async {
+        final bytes = _dpApiEncrypt(utf8.encode('{"KEY":"VALUE"}'));
+        // Bytes 24 to 39 name the master key.
+        final otherKey = Uint8List.fromList(bytes)..[24] ^= 0xFF;
+        await writeBytes(otherKey);
+        final target = ffi.FlutterSecureStorageWindows();
+
+        await expectLater(
+          target.read(key: 'KEY', options: options),
+          throwsA(isA<WindowsException>()),
+        );
+        await expectLater(
+          target.write(key: 'KEY', value: 'NEW', options: options),
+          throwsA(isA<WindowsException>()),
+        );
+        expect(file.readAsBytesSync(), otherKey);
+
+        // The key is back.
+        await writeBytes(bytes);
+        expect(await target.read(key: 'KEY', options: options), 'VALUE');
+
+        // Or it is lost, and the app gives up.
+        await writeBytes(otherKey);
+        await target.deleteAll(options: options);
+        await target.write(key: 'KEY', value: 'NEW', options: options);
+        expect(await target.read(key: 'KEY', options: options), 'NEW');
+      }),
+    );
+
+    test(
+      'two instances keep the writes of both',
+      () => withFfi(() async {
+        final targets = [
+          ffi.FlutterSecureStorageWindows(),
+          ffi.FlutterSecureStorageWindows(),
+        ];
+        await Future.wait([
+          for (var i = 0; i < 20; i++)
+            targets[i % 2].write(key: '$i', value: '$i', options: options),
+        ]);
+        expect(
+          await targets.first.readAll(options: options),
+          {for (var i = 0; i < 20; i++) '$i': '$i'},
+        );
+      }),
+    );
+
+    test(
+      'isolates keep the writes of all',
+      () => withFfi(() async {
+        await Future.wait([
+          for (final prefix in ['A', 'B', 'C']) _writeInIsolate(prefix, 20),
+        ]);
+        final result =
+            await ffi.FlutterSecureStorageWindows().readAll(options: options);
+        expect(result, hasLength(60));
+      }),
+    );
+
+    test(
+      'gives up when another process keeps the lock',
+      () => withFfi(() async {
+        final target = ffi.createFlutterSecureStorageWindows(
+          MethodChannelFlutterSecureStorage(),
+          DpapiJsonFileMapStorage(
+            lockTimeout: const Duration(milliseconds: 200),
+          ),
+        );
+        final other =
+            await File('${file.path}.lock').open(mode: FileMode.append);
+        await other.lock();
+        try {
+          await expectLater(
+            target.write(key: 'KEY', value: 'VALUE', options: options),
+            throwsA(isA<FileSystemException>()),
+          );
+        } finally {
+          await other.unlock();
+          await other.close();
+        }
+        await target.write(key: 'KEY', value: 'VALUE', options: options);
+        expect(await target.read(key: 'KEY', options: options), 'VALUE');
+      }),
+    );
+
+    group('path that changes when it is lowercased', () {
+      late Directory root;
+      late Directory directory;
+
+      setUp(() {
+        root = Directory.systemTemp.createTempSync('fss');
+        directory = Directory(path.join(root.path, 'İsmail'))..createSync();
+        PathProviderPlatform.instance = _FixedPathProvider(directory.path);
+      });
+
+      tearDown(() {
+        PathProviderPlatform.instance = PathProviderWindows();
+        root.deleteSync(recursive: true);
+      });
+
+      test(
+        'the file is stored in the given directory',
+        () => withFfi(() async {
+          final target = ffi.FlutterSecureStorageWindows();
+          await target.write(key: 'KEY', value: 'VALUE', options: options);
+          expect(
+            File(path.join(directory.path, encryptedJsonFileName)).existsSync(),
+            isTrue,
+          );
+          expect(root.listSync(), hasLength(1));
+        }),
+      );
+
+      test(
+        'a file at the lowercased path is still found',
+        () => withFfi(() async {
+          final old = File(
+            path.canonicalize(path.join(directory.path, encryptedJsonFileName)),
+          );
+          await old.create(recursive: true);
+          await old.writeAsBytes(_dpApiEncrypt(utf8.encode('{"KEY":"VALUE"}')));
+
+          final target = ffi.FlutterSecureStorageWindows();
+          expect(await target.read(key: 'KEY', options: options), 'VALUE');
+          await target.write(key: 'KEY2', value: 'VALUE2', options: options);
+          expect(
+            await target.readAll(options: options),
+            {'KEY': 'VALUE', 'KEY2': 'VALUE2'},
+          );
+          await target.deleteAll(options: options);
+          expect(old.existsSync(), isFalse);
+        }),
+      );
+    });
   });
 }
 
@@ -1447,6 +1788,50 @@ class _FaultyMapStorage extends ffi.MapStorage {
 
   @override
   FutureOr<void> clear(Map<String, String> options) => _delegate.clear(options);
+}
+
+/// Opens [file] without sharing it, like a virus scanner or a backup can do.
+void Function() _lockExclusively(File file) => using((alloc) {
+      final Win32Result(value: handle, :error) = CreateFile(
+        PCWSTR(file.path.toNativeUtf16(allocator: alloc)),
+        GENERIC_READ,
+        FILE_SHARE_NONE,
+        null,
+        OPEN_EXISTING,
+        FILE_ATTRIBUTE_NORMAL,
+        null,
+      );
+      if (handle == INVALID_HANDLE_VALUE) {
+        throw StateError('CreateFile failed: $error');
+      }
+      return () => CloseHandle(handle);
+    });
+
+void _setReadOnly(File file, {required bool readOnly}) => Process.runSync(
+      'attrib',
+      [if (readOnly) '+R' else '-R', file.path],
+    );
+
+/// Writes [count] keys from an isolate that shares nothing with the caller.
+Future<void> _writeInIsolate(String prefix, int count) => Isolate.run(() async {
+      PathProviderPlatform.instance = PathProviderWindows();
+      final target = ffi.FlutterSecureStorageWindows();
+      for (var i = 0; i < count; i++) {
+        await target.write(
+          key: '$prefix$i',
+          value: '$i',
+          options: {'useBackwardCompatibility': 'false'},
+        );
+      }
+    });
+
+class _FixedPathProvider extends PathProviderPlatform {
+  _FixedPathProvider(this.directory);
+
+  final String directory;
+
+  @override
+  Future<String?> getApplicationSupportPath() async => directory;
 }
 
 bool canTest() {

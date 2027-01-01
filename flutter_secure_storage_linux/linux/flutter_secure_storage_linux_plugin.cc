@@ -30,12 +30,13 @@ void write(const gchar *key, const gchar *value)
 
 FlValue *read(const gchar *key)
 {
-  auto str = keyring.getItem(key);
-  if (str == "")
+  // An empty string is a stored value too, only a missing key is null.
+  const nlohmann::json data = keyring.readFromKeyring();
+  if (!data.contains(key))
   {
     return nullptr;
   }
-  return fl_value_new_string(str.c_str());
+  return fl_value_new_string(data.at(key).get<std::string>().c_str());
 }
 
 FlValue *readAll()

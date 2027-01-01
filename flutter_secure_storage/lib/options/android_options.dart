@@ -5,7 +5,7 @@ part of '../flutter_secure_storage.dart';
 
 /// Algorithm used to encrypt/wrap the secret key in Android KeyStore.
 enum KeyCipherAlgorithm {
-  /// RSA/ECB/OAEPWithSHA-256AndMGF1Padding (default, API 23+).
+  /// RSA/ECB/OAEPWithSHA-256AndMGF1Padding (default).
   RSA_ECB_OAEPwithSHA_256andMGF1Padding,
 
   /// AES/GCM/NoPadding for KeyStore-based key wrapping (supports biometrics).
@@ -14,7 +14,7 @@ enum KeyCipherAlgorithm {
 
 /// Algorithm used to encrypt stored data.
 enum StorageCipherAlgorithm {
-  /// AES/GCM/NoPadding (default, API 23+).
+  /// AES/GCM/NoPadding (default).
   AES_GCM_NoPadding,
 }
 
@@ -24,10 +24,16 @@ enum AndroidBiometricType {
   /// Only Class 3 (strong) biometrics are accepted — e.g. fingerprint or
   /// hardware-backed face recognition. Device credentials (PIN, pattern,
   /// password) are explicitly rejected.
+  ///
+  /// Android invalidates the key when the user enrolls a new fingerprint or
+  /// face. The stored data is then lost.
   strongBiometricOnly,
 
   /// Strong biometrics **or** device credentials (PIN, pattern, password) are
   /// accepted. This is the default.
+  ///
+  /// Android 9 and 10 can't accept device credentials for this, so there it is
+  /// the same as [strongBiometricOnly].
   biometricOrDeviceCredential,
 }
 
@@ -56,9 +62,11 @@ class AndroidOptions extends Options {
   /// - RSA/ECB/OAEPWithSHA-256AndMGF1Padding for key protection
   /// - AES/GCM/NoPadding for data encryption
   /// - No biometric authentication required
-  /// - API 23+ (Android 6.0+)
+  /// - API 24+ (Android 7.0+)
   ///
-  /// For biometric authentication, use `AndroidOptions.biometric()`.
+  /// For biometric authentication, use `AndroidOptions.biometric()`. With the
+  /// default RSA key cipher, [enforceBiometrics] would protect nothing, so an
+  /// assertion fails.
   ///
   /// Advanced users can customize cipher algorithms for specific use cases:
   /// - AES_GCM_NoPadding storage + RSA key ciphers (standard RSA wrapping)
@@ -84,7 +92,13 @@ class AndroidOptions extends Options {
     this.biometricPromptTitle,
     this.biometricPromptSubtitle,
     this.biometricPromptNegativeButton,
-  }) : _resetOnError = resetOnError,
+  }) : assert(
+         !enforceBiometrics ||
+             keyCipherAlgorithm == KeyCipherAlgorithm.AES_GCM_NoPadding,
+         'enforceBiometrics does nothing with an RSA key cipher. '
+         'Use AndroidOptions.biometric().',
+       ),
+       _resetOnError = resetOnError,
        _migrateOnAlgorithmChange = migrateOnAlgorithmChange,
        _migrateWithBackup = migrateWithBackup,
        _enforceBiometrics = enforceBiometrics,
@@ -130,41 +144,60 @@ class AndroidOptions extends Options {
        _requireBiometricConfirmation = requireBiometricConfirmation,
        _legacyEncryptedPrefsRecovery = legacyEncryptedPrefsRecovery;
 
-  /// When an error is detected, automatically reset all data. This will prevent
-  /// fatal errors regarding an unknown key however keep in mind that it will
-  /// PERMANENTLY erase the data when an error occurs.
+  /// Whether to PERMANENTLY delete data that can never be decrypted again: the
+  /// whole store when its key is lost, or a single entry when only that one is
+  /// damaged. The call then continues, so a read of deleted data returns null.
+  ///
+  /// Temporary problems, such as a cancelled prompt, a lockout or a locked
+  /// device, always return an error and never delete anything. So do errors
+  /// that don't prove that the key is lost. If those don't go away, call
+  /// `deleteAll` to start over.
+  ///
+  /// If the new key can't be used after the store was deleted, the call throws
+  /// a [PlatformException] whose message starts with `STORAGE_RESET_FAILED`.
+  ///
+  /// When `false`, nothing is deleted and the error is returned. Call
+  /// `deleteAll` to start over.
   ///
   /// Defaults to true.
   final bool _resetOnError;
 
   /// When the encryption algorithm changes, automatically migrate existing data
-  /// to the new algorithm. This preserves data across algorithm upgrades.
-  /// If false, data will be lost when algorithm changes unless resetOnError
-  /// is true.
+  /// to the new algorithm. The data stays readable with the old key until the
+  /// migration has succeeded, also when a prompt is cancelled.
+  /// If false, the old data is deleted when [_resetOnError] is true, and
+  /// otherwise every call returns an error.
   ///
   /// Defaults to true.
   final bool _migrateOnAlgorithmChange;
 
-  /// Enable crash-resistant migration with backup protection.
-  /// Creates backup copies of encrypted data before migration starts.
-  /// If migration fails or crashes, data can be recovered from backup.
-  /// Works in conjunction with migrateOnAlgorithmChange.
+  /// No longer needed: every migration is now saved in one step, so a failure
+  /// or crash leaves the old data as it was. Backups that older versions left
+  /// behind are restored whether this is set or not.
   ///
   /// Defaults to false.
   final bool _migrateWithBackup;
 
   /// Whether to enforce biometric/PIN authentication.
   ///
-  /// When `true`, the plugin will throw an exception if the device
-  /// has no PIN, pattern, password, or biometric enrolled. The key will
-  /// be generated with setUserAuthenticationRequired(true).
+  /// Only works with `AndroidOptions.biometric()` or
+  /// [KeyCipherAlgorithm.AES_GCM_NoPadding]. With the default RSA key cipher
+  /// there is no authentication at all. As a `const` that combination does not
+  /// compile. Otherwise it fails an assertion in debug builds, and release
+  /// builds ignore this option.
   ///
-  /// When `false` (default), the plugin will gracefully degrade
-  /// to storing data without biometric protection if unavailable.
-  /// The key will be generated with setUserAuthenticationRequired(false).
+  /// When `true`, reads and writes return an error if the device can't do the
+  /// authentication that [_biometricType] asks for.
   ///
-  /// **Security note:** Set to `true` for highly sensitive data
-  /// that must never be stored without authentication.
+  /// When `false` (default), a new store is created without biometric
+  /// protection in that case, and gets the protection on a later call once the
+  /// device supports it. A store that is already protected is never opened
+  /// without authentication.
+  ///
+  /// `delete`, `deleteAll` and `containsKey` never need authentication.
+  ///
+  /// **Security note:** For data that must never be stored without
+  /// authentication, use `AndroidOptions.biometric(enforceBiometrics: true)`.
   ///
   /// Defaults to false.
   final bool _enforceBiometrics;
@@ -186,11 +219,11 @@ class AndroidOptions extends Options {
   final bool _requireBiometricsPerOperation;
 
   /// Algorithm used to encrypt the secret key.
-  /// By default RSA/ECB/OAEPWithSHA-256AndMGF1Padding is used (API 23+).
+  /// By default RSA/ECB/OAEPWithSHA-256AndMGF1Padding is used.
   final KeyCipherAlgorithm _keyCipherAlgorithm;
 
   /// Algorithm used to encrypt stored data.
-  /// By default AES/GCM/NoPadding is used (API 23+).
+  /// By default AES/GCM/NoPadding is used.
   final StorageCipherAlgorithm _storageCipherAlgorithm;
 
   /// Controls which authentication methods are accepted during biometric
@@ -236,9 +269,17 @@ class AndroidOptions extends Options {
   ///
   /// This allows multiple `FlutterSecureStorage` instances to use different
   /// cipher algorithms without conflicting KeyStore entries or key storage.
+  /// Instances with different options that share a store migrate it back and
+  /// forth.
   ///
-  /// Prefer this over the legacy `sharedPreferencesName` (removed in v11)
-  /// for namespace isolation.
+  /// WARNING: A new namespace is a new, empty store. Values that are already
+  /// saved stay in the old one and are not found any more. Move them first:
+  /// read them with the old options, write them with the new ones, and then
+  /// delete the old ones. Do that on Android only, because on other platforms
+  /// both are the same store. The README has an example.
+  ///
+  /// The `sharedPreferencesName` that was removed in v11 is the exception: the
+  /// same name as [storageNamespace] opens the same data.
   final String? storageNamespace;
 
   /// The title shown in the biometric authentication prompt.

@@ -280,7 +280,8 @@ class FlutterSecureStorage {
       return;
     }
 
-    for (final listener in listenersForKey) {
+    // A copy, because a listener can unregister itself.
+    for (final listener in [...listenersForKey]) {
       listener(value);
     }
   }
@@ -340,11 +341,12 @@ class FlutterSecureStorage {
       ),
     );
 
-    _listeners.forEach((key, listeners) {
-      for (final listener in listeners) {
-        listener(null);
-      }
-    });
+    // A copy, because a listener can unregister itself.
+    for (final listener in [
+      for (final listeners in _listeners.values) ...listeners,
+    ]) {
+      listener(null);
+    }
   }
 
   /// Select correct options based on current platform
@@ -423,11 +425,12 @@ class FlutterSecureStorage {
     ),
   );
 
-  /// Initializes the shared preferences with mock values for testing.
+  /// Replaces the platform with an in-memory one that holds a copy of [values],
+  /// for testing.
   @visibleForTesting
   static void setMockInitialValues(Map<String, String> values) {
     FlutterSecureStoragePlatform.instance = TestFlutterSecureStoragePlatform(
-      values,
+      {...values},
     );
   }
 }

@@ -13,9 +13,20 @@ import FlutterMacOS
 
 public class FlutterSecureStorageDarwinPlugin: NSObject, FlutterPlugin, FlutterStreamHandler {
 
-    private let flutterSecureStorageManager: FlutterSecureStorage = FlutterSecureStorage()
+    private let flutterSecureStorageManager: FlutterSecureStorage
     private var secStoreAvailabilitySink: FlutterEventSink?
+    /// Runs calls one at a time on purpose: a call that waits for a biometric or passcode prompt
+    /// makes later calls wait, instead of showing a second prompt or overtaking a write.
     private let serialExecutionQueue = DispatchQueue(label: "flutter_secure_storage_service")
+
+    public override convenience init() {
+        self.init(storage: FlutterSecureStorage())
+    }
+
+    init(storage: FlutterSecureStorage) {
+        flutterSecureStorageManager = storage
+        super.init()
+    }
 
     public static func register(with registrar: FlutterPluginRegistrar) {
         #if os(iOS)
@@ -160,16 +171,21 @@ public class FlutterSecureStorageDarwinPlugin: NSObject, FlutterPlugin, FlutterS
         case .success(let exists):
             result(exists)
         case .failure(let error):
-            let errorMessage = SecCopyErrorMessageString(error.status, nil) ?? "Unknown security result code: \(error.status)" as CFString
-            result(FlutterError(code: "Unexpected security result code", message: errorMessage as String, details: error.status))
+            result(flutterError(status: error.status, message: error.message))
         }
     }
 
-    private func parseCall(_ call: FlutterMethodCall) -> (KeychainQueryParameters, String?) {
+    /// Converts method channel arguments to keychain parameters.
+    func parseCall(_ call: FlutterMethodCall) -> (KeychainQueryParameters, String?) {
         let arguments = call.arguments as! [String: Any?]
         let options = arguments["options"] as? [String: Any?] ?? [:]
 
         let value = arguments["value"] as? String
+
+        /// Reads a flag by the name the Dart options use, or by the name versions up to 0.4.3 expected.
+        func boolOption(_ name: String, _ oldName: String) -> Bool? {
+            return ((options[name] ?? options[oldName]) as? String).flatMap { Bool($0) }
+        }
 
         var parameters = KeychainQueryParameters(
             key: arguments["key"] as? String,
@@ -178,47 +194,43 @@ public class FlutterSecureStorageDarwinPlugin: NSObject, FlutterPlugin, FlutterS
             isSynchronizable: (options["synchronizable"] as? String).flatMap { Bool($0) },
             accessibilityLevel: options["accessibility"] as? String,
             usesDataProtectionKeychain: (options["usesDataProtectionKeychain"] as? String).flatMap { Bool($0) } ?? true,
-            shouldReturnData: true, // Default behavior for most operations.
             itemLabel: options["label"] as? String,
             itemDescription: options["description"] as? String,
             itemComment: options["comment"] as? String,
-            isHidden: (options["isHidden"] as? String).flatMap { Bool($0) },
-            isPlaceholder: (options["isPlaceholder"] as? String).flatMap { Bool($0) },
-            shouldReturnPersistentReference: (options["persistentReference"] as? String).flatMap { Bool($0) },
+            isHidden: boolOption("isInvisible", "isHidden"),
+            isPlaceholder: boolOption("isNegative", "isPlaceholder"),
+            shouldReturnPersistentReference: boolOption("shouldReturnPersistentReference", "persistentReference"),
             authenticationUIBehavior: options["authenticationUIBehavior"] as? String,
             accessControlFlags: options["accessControlFlags"] as? String,
             useSecureEnclave: (options["useSecureEnclave"] as? String).flatMap { Bool($0) }
         )
 
-        // Reuse a single authentication context to avoid multiple prompts per call
-        // when Secure Enclave is explicitly enabled.
+        // Share one authentication context between the keychain queries of this call to avoid
+        // multiple prompts when Secure Enclave is explicitly enabled. Every call gets a new
+        // context, and an earlier device unlock does not count as authentication.
         if parameters.useSecureEnclave == true {
-            if #available(iOS 9.0, macOS 10.12, *) {
-                let context = LAContext()
-                context.touchIDAuthenticationAllowableReuseDuration = 30
-                parameters.authenticationContext = context
-            }
+            parameters.authenticationContext = LAContext()
         }
 
         return (parameters, value)
     }
 
     private func handleResponse(_ response: FlutterSecureStorageResponse, _ result: @escaping FlutterResult) {
-        let status = response.status
-        if status != noErr {
-            let errorMessage: String
-            if #available(iOS 11.3, *) {
-                if let errMsg = SecCopyErrorMessageString(status, nil) {
-                    errorMessage = "Code: \(status), Message: \(errMsg)"
-                } else {
-                    errorMessage = "Unknown security result code: \(status)"
-                }
-            } else {
-                errorMessage = "Unknown security result code: \(status)"
-            }
-            result(FlutterError(code: "Unexpected security result code", message: errorMessage as String, details: status))
-        } else {
+        if response.status == errSecSuccess {
             result(response.value)
+        } else {
+            result(flutterError(status: response.status, message: response.message))
         }
+    }
+
+    private func flutterError(status: OSStatus, message: String?) -> FlutterError {
+        var errorMessage = "Unknown security result code: \(status)"
+        if #available(iOS 11.3, *), let description = SecCopyErrorMessageString(status, nil) {
+            errorMessage = "Code: \(status), Message: \(description)"
+        }
+        if let message = message {
+            errorMessage += " (\(message))"
+        }
+        return FlutterError(code: "Unexpected security result code", message: errorMessage, details: status)
     }
 }
