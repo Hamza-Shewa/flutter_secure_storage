@@ -1,5 +1,7 @@
 import 'dart:io' show Platform;
 
+// Its replacement needs a newer Flutter than this package supports.
+// ignore: deprecated_member_use
 import 'package:flutter/material.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_secure_storage_example/main.dart';
