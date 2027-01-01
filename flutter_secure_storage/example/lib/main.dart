@@ -2,6 +2,8 @@ import 'dart:async' show unawaited;
 import 'dart:math' show Random;
 
 import 'package:flutter/foundation.dart' show defaultTargetPlatform, kIsWeb;
+// Its replacement needs a newer Flutter than this package supports.
+// ignore: deprecated_member_use
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
