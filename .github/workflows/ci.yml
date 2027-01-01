@@ -166,6 +166,11 @@ jobs:
       - name: Install Workspace Dependencies
         run: flutter pub get
 
+      - name: Download Libraries from the Maven Central Mirror First
+        run: |
+          mkdir -p ~/.gradle/init.d
+          cp .github/scripts/maven-mirror.init.gradle ~/.gradle/init.d/
+
       - name: Build Example App (generates native build files)
         working-directory: enhanced_secure_storage/example
         run: flutter build apk --debug
@@ -667,6 +672,11 @@ jobs:
 
 #      - name: Cache Gradle
 #        uses: gradle/actions/setup-gradle@v5
+
+      - name: Download Libraries from the Maven Central Mirror First
+        run: |
+          mkdir -p ~/.gradle/init.d
+          cp .github/scripts/maven-mirror.init.gradle ~/.gradle/init.d/
 
       - name: Pre-build APK
         working-directory: enhanced_secure_storage/example

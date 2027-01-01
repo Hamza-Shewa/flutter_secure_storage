@@ -20,9 +20,10 @@ versions=(
 )
 if [ "$#" -gt 0 ]; then versions=("$@"); fi
 
+# Google's copy first: Maven Central limits the downloads from GitHub's servers.
 servers=(
-  https://repo1.maven.org/maven2
   https://maven-central.storage-download.googleapis.com/maven2
+  https://repo1.maven.org/maven2
 )
 artifact=android-all-instrumented
 root="${ROBOLECTRIC_M2:-$HOME/.m2/repository}/org/robolectric/$artifact"

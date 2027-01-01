@@ -1,0 +1,31 @@
+// Maven Central limits the downloads from GitHub's servers (429 Too Many
+// Requests), which failed the Android jobs at random. This asks Google's copy
+// of it first. Maven Central itself stays as the backup.
+def mirror = {
+    maven {
+        name = 'MavenCentralMirror'
+        url = 'https://maven-central.storage-download.googleapis.com/maven2'
+    }
+}
+
+beforeSettings { settings ->
+    settings.pluginManagement.repositories(mirror)
+    // The default, which is gone as soon as another one is added.
+    settings.pluginManagement.repositories { gradlePluginPortal() }
+    settings.dependencyResolutionManagement.repositories(mirror)
+}
+
+// Flutter plugins bring their own lists, which are used instead of the above.
+allprojects { project ->
+    project.buildscript.repositories(mirror)
+    project.afterEvaluate {
+        if (!project.repositories.isEmpty()) {
+            def added = project.repositories.maven {
+                name = 'MavenCentralMirror'
+                url = 'https://maven-central.storage-download.googleapis.com/maven2'
+            }
+            project.repositories.remove(added)
+            project.repositories.addFirst(added)
+        }
+    }
+}
