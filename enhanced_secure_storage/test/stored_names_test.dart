@@ -43,6 +43,27 @@ const _storedNames = <String, List<String>>{
   '$_java/StoreMigration.java': ['"FlutterSecureStorageMigratedTo"'],
   '$_java/UpgradeInspector.java': ['"FlutterSecureStorageLegacyDataDiscarded"'],
   '$_java/ciphers/StorageCipherFactory.java': ['"FlutterSecureSAlgorithm"'],
+  '$_java/LegacyEncryptedPrefsMigration.java': [
+    '"__androidx_security_crypto_encrypted_prefs_key_keyset__"',
+    '"__androidx_security_crypto_encrypted_prefs_value_keyset__"',
+    '"_androidx_security_master_key_"',
+  ],
+  '$_java/ciphers/LegacyNamespaceKeyRecovery.java': [
+    '"FlutterSecureKeyStorage"',
+  ],
+  '$_java/ciphers/ExistingDataKeys.java': [
+    '"VGhpcyBpcyB0aGUga2V5IGZvcihBIHNlY3XyZZBzdG9yYWdlIEFFUyBLZXkK"',
+  ],
+  '$_java/ciphers/StorageCipherImplementationAES18.java': [
+    '"VGhpcyBpcyB0aGUga2V5IGZvciBhIHNlY3VyZSBzdG9yYWdlIEFFUyBLZXkK"',
+  ],
+  '$_java/ciphers/StorageCipherImplementationGCM.java': [
+    '"AESVGhpcyBpcyB0aGUga2V5IGZvciBhIHNlY3VyZSBzdG9yYWdlIEFFUyBLZXkK"',
+  ],
+  '$_java/ciphers/StorageCipherImplementationAES23.java': [
+    '"BVGhpcyBpcyB0aGUga2V5IGZvciBhIHNlY3VyZSBzdG9yYWdlIEFFUyBLZXkK"',
+    '"KeyStoreIV1"',
+  ],
   '$_java/ciphers/KeyCipherImplementationAES23.java': [
     '".FlutterSecureStoragePluginKey"',
   ],
@@ -63,7 +84,9 @@ const _storedNames = <String, List<String>>{
   'enhanced_secure_storage_windows/windows/CMakeLists.txt': [
     r'"${BINARY_NAME}_VGhpcyBpcyB0aGUgcHJlZml4IGZv_"',
   ],
+  _windowsPlugin: ['L".secure"', '"key_" + ELEMENT_PREFERENCES_KEY_PREFIX'],
   _linux: [
+    'keyring.addAttribute("account", account)',
     '"%s/FlutterSecureStorage", APPLICATION_ID',
     '"%s.secureStorage", APPLICATION_ID',
   ],
@@ -72,7 +95,10 @@ const _storedNames = <String, List<String>>{
     "publicKey = 'FlutterSecureStorage'",
   ],
   // Tabs that still run an older version of the app use the same lock.
-  _web: [r"'flutter_secure_storage.$name'"],
+  _web: [
+    r"'flutter_secure_storage.$name'",
+    r"'${options[_publicKey]!}.$key'",
+  ],
 };
 
 String _source(String path) => File('../$path').readAsStringSync();
@@ -101,6 +127,12 @@ void main() {
         matches(RegExp('["\']${RegExp.escape(channel)}["\']')),
         reason: path,
       );
+    }
+    for (final path in [
+      _dartChannel,
+      '$_swift/EnhancedSecureStorageDarwinPlugin.swift',
+    ]) {
+      expect(_source(path), contains('$channel/events'), reason: path);
     }
   });
 }
