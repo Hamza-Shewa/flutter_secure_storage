@@ -139,7 +139,7 @@ jobs:
           files: flutter_secure_storage/coverage/lcov.info
           flags: flutter
           name: codecov-flutter
-          fail_ci_if_error: true
+          fail_ci_if_error: false
 
   unit_tests_android:
     name: Android Unit Tests
@@ -181,7 +181,7 @@ jobs:
           files: flutter_secure_storage/android/build/reports/jacoco/jacocoTestReport/jacocoTestReport.xml
           flags: android
           name: codecov-android
-          fail_ci_if_error: true
+          fail_ci_if_error: false
 
   unit_tests_web:
     name: Web Unit Tests
@@ -236,7 +236,7 @@ jobs:
           files: flutter_secure_storage_windows/coverage/lcov.info
           flags: windows
           name: codecov-windows
-          fail_ci_if_error: true
+          fail_ci_if_error: false
 
   native_tests_windows:
     name: Windows Native Tests
